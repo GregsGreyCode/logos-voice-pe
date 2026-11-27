@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 import aiohttp
 
@@ -10,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import MATCH_ALL
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import intent
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -25,16 +27,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     async_add_entities([LogosAgent(entry)])
 
 
-class LogosAgent(conversation.ConversationEntity):
+class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversationAgent):
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_supported_languages = MATCH_ALL
 
     def __init__(self, entry: ConfigEntry) -> None:
         self.entry = entry
         self._attr_unique_id = entry.entry_id
-        self._attr_device_info = {"identifiers": {(DOMAIN, entry.entry_id)}, "name": "Logos",
-                                  "manufacturer": "Logos", "entry_type": "service"}
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="Logos",
+                                            manufacturer="Logos", entry_type=DeviceEntryType.SERVICE)
+
+    @property
+    def supported_languages(self) -> list[str] | Literal["*"]:
+        return MATCH_ALL
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        conversation.async_set_agent(self.hass, self.entry, self)
+
+    async def async_will_remove_from_hass(self) -> None:
+        conversation.async_unset_agent(self.hass, self.entry)
+        await super().async_will_remove_from_hass()
 
     async def _async_handle_message(self, user_input: conversation.ConversationInput,
                                     chat_log: conversation.ChatLog) -> conversation.ConversationResult:
