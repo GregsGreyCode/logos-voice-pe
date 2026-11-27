@@ -1,0 +1,6 @@
+secrets.yaml
+.esphome/
+build/
+*.wav
+training/data/
+__pycache__/
