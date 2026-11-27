@@ -9,15 +9,91 @@ spec doc's Voice tab.
 
 | Path | What |
 | --- | --- |
-| `firmware/` | ESPHome config, built on the official Voice PE config, plus our wake word models |
-| `wake-words/` | One folder per wake word: the trained microWakeWord model and its manifest |
-| `training/` | Scripts that train a wake word from Piper-generated samples |
-| `scripts/` | Build and flash over Wi-Fi; Logos calls this when an agent is renamed |
+| `firmware/` | ESPHome config built on the official Voice PE config (pinned), changed only so the wake word is heard in Home Assistant |
+| `scripts/build-firmware` | Builds it with the official ESPHome Docker image (pinned); never touches the device |
+| `scripts/wake-bench.py` | Measures Logos's wake word service over Wyoming (detections, false wakes, latency, CPU) |
+| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent |
+| `wake-words/`, `training/` | Unused: the trained-model plan (microWakeWord on the device) was dropped for "Logos streaming" |
+
+## Why custom firmware ("Logos streaming", 27 Nov)
+
+The names are dynamic (rename an agent in Logos and the wake word follows), so they cannot be
+models trained into the device. The speaker streams what it hears and Logos's `logos-wake` (a
+Wyoming wake word service, in the Logos repo) listens for the names.
+
+The official firmware cannot do that. Checked against the 26.11.0 release
+(`home-assistant-voice.yaml`): it always detects on the device with `micro_wake_word` (Okay Nabu,
+Hey Jarvis, Hey Mycroft, plus the internal stop word) and sets `voice_assistant: use_wake_word:
+false`; nothing in it ever streams to Home Assistant's wake word stage, and there is no setting
+to switch it. Its newer "wake word audio" (esphome#21885, HA core#189485) only sends Home
+Assistant the 1.5 s before an on-device detection so Home Assistant can confirm it: the device
+still has to hear "Okay Nabu" first.
+
+`firmware/logos-voice-pe.yaml` takes the official config as a package (tag 26.11.0) and changes
+only: `use_wake_word: true`; a small script that starts listening again after every run (not
+while muted; once a minute when the pipeline has no wake word engine); no ducking while it only
+waits for a name; ducking, LEDs and the wake sound on Home Assistant's "wake word detected"; mute
+stops the streaming. The LED ring, buttons, media player, timers and the stop word are the
+official ones. Two things behave differently: the center button no longer starts a question
+(one press stops what is running, as before; say a name instead), and "Okay Nabu" stops the
+current run instead of starting one.
+
+## Building
+
+```
+cp firmware/secrets.example.yaml firmware/secrets.yaml    # Wi-Fi and OTA password; never committed
+scripts/build-firmware                                    # about 15 minutes the first time
+```
+
+It prints the two images and their SHA-256:
+
+- `firmware/build/logos-voice-pe.factory.bin`: the whole flash, for the USB web installer
+- `firmware/build/logos-voice-pe.ota.bin`: an over-the-air update
+
+`scripts/build-firmware config` only checks the config and prints it merged with the official one.
+The official config pulls its `voice_kit` component from the Voice PE repo's `dev` branch and its
+sounds from `dev` too, so two builds a month apart may differ there (as the official builds do).
+
+## Flashing (the owner approves first; nothing here does it)
+
+Before: Logos deployed with the wake words on and Home Assistant's pipeline set to them (Logos
+`docs/voice.md`), or the speaker will only blink its error light once a minute.
+
+**Over USB (recommended):** a USB-C data cable from a computer with Chrome or Edge to the Voice
+PE, then https://web.esphome.io › Connect › choose the port › Install ›
+`logos-voice-pe.factory.bin`. Do not tick "erase": the device keeps its Wi-Fi and the API key
+Home Assistant gave it, so Home Assistant carries on with the same device and entities.
+
+**Over Wi-Fi:** from the build machine, with the device's address and Home Assistant's API key for
+it (the OTA upload is encrypted with that key; the CLI asks for it without echo):
+
+```
+docker run --rm -it --network host -v "$PWD/firmware:/config" -w /config \
+  ghcr.io/esphome/esphome@sha256:6351ae811202064bb3eb49dde982609b47acd523103a66d7b9c5c1431beea055 \
+  upload --file /config/build/logos-voice-pe.ota.bin --device <speaker address> --prompt-ota-key
+```
+
+After either: in Home Assistant the device shows the same entities; the "Wake word" select of the
+device no longer matters (the pipeline's streaming wake word engine does).
+
+## Going back to the official firmware
+
+- **USB:** https://esphome.github.io/home-assistant-voice-pe/ (the official web installer) ›
+  Connect › Install. It installs the current official release and keeps the device in Home
+  Assistant. Then set the pipeline's wake word back to the device's ("Okay Nabu").
+- **Over Wi-Fi:** the same `upload` command as above with the official
+  `home-assistant-voice-esp32s3.ota.bin` from https://github.com/esphome/home-assistant-voice-pe/releases
+  (check its `.sha256`).
+- If it ever stops booting, the USB web installer still works: the ESP32-S3 flashes over USB
+  whatever the firmware does (Home Assistant's Voice PE help pages describe recovery mode if the
+  browser cannot connect).
 
 ## Secrets
 
-The Wi-Fi password, the ESPHome API key and the OTA password go in `firmware/secrets.yaml` on
-the build machine. That file is never committed (see `.gitignore`).
+The Wi-Fi name and password and the OTA password go in `firmware/secrets.yaml` on the build
+machine (`firmware/secrets.example.yaml` shows the keys). That file is never committed (see
+`.gitignore`). The API key is not in the config at all: as in the official firmware, Home
+Assistant sets it on the device when it adopts it, and an update keeps it.
 
 ## The Home Assistant integration (`custom_components/logos`)
 

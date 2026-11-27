@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Build the Voice PE firmware in firmware/ with the official ESPHome image (pinned), on this machine.
+# It does not touch the device. Output: firmware/build/logos-voice-pe.factory.bin (whole flash, for
+# the USB web installer) and firmware/build/logos-voice-pe.ota.bin (over-the-air update).
+#
+#   scripts/build-firmware            build
+#   scripts/build-firmware config     only check the config and print it merged with the official one
+set -euo pipefail
+
+# ESPHome 2026.11.0; the official Voice PE 26.11.0 release was built with 2026.11.0b4.
+IMAGE="ghcr.io/esphome/esphome@sha256:6351ae811202064bb3eb49dde982609b47acd523103a66d7b9c5c1431beea055"
+CONFIG=logos-voice-pe.yaml
+
+here="$(cd "$(dirname "$0")/.." && pwd)"
+fw="$here/firmware"
+if [ ! -f "$fw/secrets.yaml" ]; then
+  echo "firmware/secrets.yaml is missing: copy firmware/secrets.example.yaml and fill it in." >&2
+  exit 1
+fi
+mkdir -p "$fw/.esphome" "$fw/build"
+
+command="${1:-compile}"
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/config/.esphome/home \
+  -e PLATFORMIO_CORE_DIR=/config/.esphome/platformio -e ESPHOME_IS_HA_ADDON= \
+  -v "$fw:/config" -w /config "$IMAGE" "$command" "$CONFIG"
+
+if [ "$command" = compile ]; then
+  out="$fw/.esphome/build/home-assistant-voice/build"
+  cp "$out/firmware.factory.bin" "$fw/build/logos-voice-pe.factory.bin"
+  cp "$out/firmware.ota.bin" "$fw/build/logos-voice-pe.ota.bin"
+  ls -l "$fw/build"/logos-voice-pe.*.bin
+  sha256sum "$fw/build"/logos-voice-pe.*.bin
+fi
