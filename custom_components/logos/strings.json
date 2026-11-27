@@ -1,0 +1,16 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Logos",
+        "description": "Logos's address on the home network, and the speaker token from the Logos machine (~/.config/logos/voice-converse.token).",
+        "data": {"url": "Logos address", "token": "Speaker token"}
+      }
+    },
+    "error": {
+      "cannot_connect": "Can't reach Logos at that address.",
+      "invalid_auth": "Logos refused that token."
+    },
+    "abort": {"already_configured": "Logos is already set up."}
+  }
+}
