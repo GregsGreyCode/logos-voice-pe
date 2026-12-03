@@ -1,8 +1,23 @@
-"""Logos as a conversation agent: the words go to Logos, its answer is spoken."""
+"""Logos as a conversation agent: the words go to Logos, its answer is spoken.
+
+Streaming (0.4.0): the agent says it streams (``_attr_supports_streaming``) and asks Logos for the answer as it comes
+(``"stream": true``). When Logos streams (``LOGOS_VOICE_STREAM=1`` there) it answers with one line of JSON per piece
+(application/x-ndjson): ``{"type": "speech", "speech", "filler"?}`` pieces, then ``{"type": "end", "speech",
+"conversation_id", "continue"}``. Each piece goes into the chat log as a delta, so Home Assistant streams it to the
+text to speech (it must support streaming: Logos's voices with ``TTS_STREAMING=1``) and the speaker starts talking
+("One moment.", or the first sentence) while the rest is still being written. An older Logos, or one with streaming
+off, answers with one JSON object as before, and that is handled the same as ever.
+
+Home Assistant starts streaming to the text to speech only once more than 60 characters have come
+(assist_pipeline STREAM_RESPONSE_CHARS): the first piece is padded with spaces past that, so a short "One moment."
+is heard at once. The spaces are not heard.
+"""
 from __future__ import annotations
 
+import json
 import logging
-from typing import Literal
+from collections.abc import AsyncGenerator
+from typing import Any, Literal
 
 import aiohttp
 
@@ -20,6 +35,7 @@ from .const import CONF_TOKEN, CONF_URL, DOMAIN, PATH, TIMEOUT_S
 _LOGGER = logging.getLogger(__name__)
 
 UNREACHABLE = "I can't reach Logos right now. Try again in a minute."
+STREAM_START_CHARS = 61     # one more than assist_pipeline.pipeline.STREAM_RESPONSE_CHARS
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
@@ -30,6 +46,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
 class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversationAgent):
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_supports_streaming = True
 
     def __init__(self, entry: ConfigEntry) -> None:
         self.entry = entry
@@ -54,24 +71,50 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
         url = self.entry.data[CONF_URL]
         body = {"text": user_input.text, "language": user_input.language,
                 "device_id": user_input.device_id or "", "satellite_id": user_input.satellite_id or "",
-                "conversation_id": chat_log.conversation_id}
-        speech, keep_listening = UNREACHABLE, False
+                "conversation_id": chat_log.conversation_id, "stream": True}
+        speech, keep_listening, streamed = UNREACHABLE, False, False
         try:
             session = async_get_clientsession(self.hass)
             async with session.post(f"{url}{PATH}", json=body,
                                     headers={"Authorization": f"Bearer {self.entry.data[CONF_TOKEN]}"},
                                     timeout=aiohttp.ClientTimeout(total=TIMEOUT_S)) as resp:
-                if resp.status == 200:
+                if resp.status != 200:
+                    _LOGGER.warning("Logos answered %s", resp.status)
+                elif resp.content_type == "application/x-ndjson":
+                    end: dict[str, Any] = {}
+
+                    async def deltas() -> AsyncGenerator[dict]:
+                        yield {"role": "assistant"}
+                        first = True
+                        async for raw in resp.content:
+                            try:
+                                line = json.loads(raw)
+                            except ValueError:
+                                continue
+                            if line.get("type") == "speech" and line.get("speech"):
+                                words = str(line["speech"]) + " "
+                                if first:
+                                    words = words.ljust(STREAM_START_CHARS)
+                                    first = False
+                                yield {"content": words}
+                            elif line.get("type") == "end":
+                                end.update(line)
+
+                    async for _content in chat_log.async_add_delta_content_stream(user_input.agent_id, deltas()):
+                        pass
+                    streamed = True
+                    speech = str(end.get("speech") or "") or speech
+                    keep_listening = bool(end.get("continue"))
+                else:
                     out = await resp.json()
                     speech = out.get("speech") or speech
                     keep_listening = bool(out.get("continue"))
-                else:
-                    _LOGGER.warning("Logos answered %s", resp.status)
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.warning("Logos unreachable: %s", err)
 
-        chat_log.async_add_assistant_content_without_tools(
-            conversation.AssistantContent(agent_id=user_input.agent_id, content=speech))
+        if not streamed:
+            chat_log.async_add_assistant_content_without_tools(
+                conversation.AssistantContent(agent_id=user_input.agent_id, content=speech))
         response = intent.IntentResponse(language=user_input.language)
         response.async_set_speech(speech)
         return conversation.ConversationResult(response=response, conversation_id=chat_log.conversation_id,
