@@ -7,3 +7,5 @@ __pycache__/
 
 # full flash backups hold Wi-Fi and the device's API key: never committed
 firmware/backup/
+.venv/
+.pytest_cache/
