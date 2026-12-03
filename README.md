@@ -12,7 +12,8 @@ spec doc's Voice tab.
 | `firmware/` | ESPHome config built on the official Voice PE config (pinned), changed only so the wake word is heard in Home Assistant |
 | `scripts/build-firmware` | Builds it with the official ESPHome Docker image (pinned); never touches the device |
 | `scripts/wake-bench.py` | Measures Logos's wake word service over Wyoming (detections, false wakes, latency, CPU) |
-| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent |
+| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers on the speakers |
+| `tests/` | The integration's tests, in a real Home Assistant with the speakers and Logos stubbed (see "Testing the integration") |
 | `wake-words/`, `training/` | Unused: the trained-model plan (microWakeWord on the device) was dropped for "Logos streaming" |
 
 ## Why custom firmware ("Logos streaming", 27 Nov)
@@ -38,11 +39,64 @@ official ones. Two things behave differently: the center button no longer starts
 by a single press (one press stops what is running, as before; say a name, or hold the button), and
 "Okay Nabu" stops the current run instead of starting one.
 
-One addition (3 Dec): an event entity **Stop** (event types `press` and `stop_word`). A Logos timer rings
+Two additions (3 Dec). First, an event entity **Stop** (event types `press`, `stop_word` and `ring_ended`). A Logos timer rings
 as a Home Assistant announcement; the device's own "Stop" word (on from a second into every
 announcement) and a press of the center button cut that announcement short on the device, but nothing
 told Logos, so the timer rang again 20 seconds later. Now both fire this event, the integration passes
 it to Logos, and Logos stops the timer. The official press and stop word still do exactly what they did.
+Second, Logos's timers on the LED ring and ringing on the speaker itself (see "Timers" below).
+
+## Timers (3 Dec)
+
+The household: "make Logos the only timer system. I don't want HA [timers], but I want to keep the speed of the local
+agent." Logos sets, answers and cancels timers itself, without the model (Logos `docs/voice.md`, "Timers and
+alarms"), as quickly as Home Assistant's local intents did. What Home Assistant's timers had besides, this firmware
+and the integration 0.3.0 give Logos's timers:
+
+- **The LED ring shows the timer**, exactly as a Home Assistant timer (the official "Timer tick" effect: a segment
+  that shrinks as the time runs out). The official `control_leds` asks two scripts whether a timer runs
+  (`check_if_timers_active`) and which is the soonest (`fetch_first_active_timer`); this firmware replaces those two
+  (`!remove` and a new script of the same id) with versions that count Logos's timer too. Home Assistant's own timers
+  still show exactly as before; with both, the soonest wins. (The replacements also no longer read the first of an
+  empty list, which the official one would have done once Logos made "a timer is active" true without a Home
+  Assistant timer.) The speaker counts Logos's timer down itself (an `interval` of 1 s redraws the ring, as
+  `on_timer_tick` does for Home Assistant's).
+- **It rings on the speaker itself**: the official `timer_ringing` switch, so the official sound, repeated, the
+  blinking ring, the on-device "Stop" word, a press of the button, and the 15-minute cap, all as for a Home Assistant
+  timer. A ring Logos started and that ended on the speaker (the press, "Stop", "Okay Nabu", 15 minutes) fires the
+  Stop event's `ring_ended` (300 ms after, so the press or the stop word reaches Logos first and is counted as such);
+  Logos stops the timer and the ringing on every other speaker. A ring Logos stops itself (stopped on another speaker,
+  on Home, by voice) does not fire it. Logos never stops a ring of a Home Assistant timer.
+
+How Logos reaches the speaker:
+
+```
+Logos  --HTTP-->  Home Assistant service logos.speaker_timers  (the integration)
+                    entity_id: [assist_satellite.…], seconds, left, name, ringing
+       integration -->  esphome.<node name>_logos_timers  (this firmware's API action, one per speaker)
+                    total_seconds, seconds_left, timer_name, ringing
+```
+
+`seconds` 0 means no Logos timer runs. The service answers (asked with `?return_response`) speaker by speaker: `ok`,
+`no_firmware` (the official firmware, or an older Logos one), `unavailable` (offline), `not_a_speaker`; Logos falls
+back to its spoken announcement every 20 seconds where the speaker cannot ring by itself, and when Home Assistant has
+no `logos.speaker_timers` (integration older than 0.3.0). When Home Assistant has started, and whenever a speaker
+comes back (restarted, reconnected: it has then forgotten the timer), the integration tells Logos (`POST
+/api/v2/voice/speakers`) and Logos sends its timers again; Logos also sends them every minute while one runs.
+
+Which speakers: all the house speakers Logos knows (`TIMER_SPEAKERS`, `ANNOUNCE_ENTITY`) show the household's soonest
+timer and ring when it ends, wherever it was set. How it rings (`TIMER_RING` in Logos's `~/.config/logos/speaker`):
+`both` (default: "Your pasta timer is done." once, then the speaker's ring), `tone` (the ring only), `words` (no ring
+on the speaker: the old announcements).
+
+To switch Home Assistant's timers off once this is in: Settings › Voice assistants › the speaker's assistant ›
+"Prefer handling commands locally" off. Every word then goes to Logos (conversation agent "Logos"), and timer
+commands are Logos's. Nothing in this firmware needs Home Assistant's timers, and they keep working if used.
+
+Testing it on the device (after flashing, see below): "Hey Home, set a timer for 1 minute": the ring shows a full
+circle shrinking over the minute, as a Home Assistant timer; at the end Logos says "Your 1-minute
+timer is done." and the speaker rings until you say "Stop" or press the button; Home and the phone alert clear.
+"Hey Home, set a timer for 2 minutes", then on Home: +1 min, pause (the ring empties), resume, cancel.
 
 ## The button (3 Dec)
 
@@ -130,8 +184,24 @@ Since 0.2.0 it also passes the speaker's button presses to Logos (see "The butto
 for event entities of ESPHome devices that are voice satellites, and needs Home Assistant 2025.4 or
 newer (`assist_satellite.start_conversation`).
 
+Since 0.3.0: the service `logos.speaker_timers` and the sync when a speaker comes back (see "Timers" above). The
+Logos user's Home Assistant token (Logos's `~/.config/logos/home-assistant`) calls it; nothing to set up.
+
 Install: copy `custom_components/logos` into Home Assistant's `/config/custom_components/`,
 restart Home Assistant, then Settings › Devices & services › Add integration › Logos, with
 Logos's address (`http://192.0.2.20:8091`) and the token from
 `~/.config/logos/voice-converse.token` on the Logos machine. Then pick "Logos" as the
-conversation agent of the speaker's assistant, with "Prefer handling commands locally" on.
+conversation agent of the speaker's assistant. "Prefer handling commands locally": off once Logos's timers are on
+the speakers (3 Dec, see "Timers"); on, Home Assistant's own intents (its timers, its lights) answer first.
+
+To update it (0.2.0 to 0.3.0): copy `custom_components/logos` over the old one, restart Home Assistant (no need to
+add the integration again).
+
+## Testing the integration
+
+In a real Home Assistant, with the speakers' firmware actions and Logos stubbed (Python 3.13 or newer):
+
+```
+uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component
+.venv/bin/python -m pytest -q
+```

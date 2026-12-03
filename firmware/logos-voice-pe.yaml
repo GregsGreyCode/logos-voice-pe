@@ -17,6 +17,10 @@
 #   - mute (switch or side slider) stops the streaming, unmute starts it again
 #   - a "Stop" event entity (3 Dec): a press of the center button and the on-device "Stop" word are also sent to Home
 #     Assistant, so Logos can stop its own ringing timer (an announcement the device cuts short without telling anyone)
+#   - Logos timers on the device (3 Dec): an API action, logos_timers, through which Logos (via its Home Assistant
+#     integration) shows its soonest timer on the LED ring exactly as a Home Assistant timer is shown ("Timer tick",
+#     the shrinking segment) and rings a finished one with the device's own timer ring (its sound, its "Stop" word,
+#     the button, the 15-minute cap). Home Assistant's own timers still work as before.
 #
 # Kept as it was: "Okay Nabu" still runs on the device; said while the speaker is streaming it
 # stops the current run (as it stops a reply in the official firmware), and listening starts
@@ -60,6 +64,30 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  # Logos timers on the device (below)
+  - id: logos_timer_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_timer_total
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  # millis() when it ends
+  - id: logos_timer_end
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: logos_timer_name
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  # The ring going on now was started by Logos (so Logos may stop it, and is told when it ends here).
+  - id: logos_ringing
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
 script:
   - id: logos_listen
     mode: restart
@@ -76,6 +104,47 @@ script:
                 id(logos_retry_s) = 1;
                 id(logos_waiting_wake) = true;
             - voice_assistant.start:
+  # Logos timers on the device (below): the two official scripts that find the timer to draw, replaced
+  - id: !remove check_if_timers_active
+  - id: !remove fetch_first_active_timer
+  # As the official one, and Logos's timer counts.
+  - id: check_if_timers_active
+    then:
+      - lambda: |-
+          bool output = id(logos_timer_on);
+          for (const auto &timer : id(va).get_timers()) {
+            if (timer.is_active) {
+              output = true;
+            }
+          }
+          id(is_timer_active) = output;
+  # As the official one (the active timer with the fewest seconds left), Logos's timer among them.
+  - id: fetch_first_active_timer
+    then:
+      - lambda: |-
+          voice_assistant::Timer best{};
+          bool found = false;
+          for (const auto &timer : id(va).get_timers()) {
+            if (timer.is_active && (!found || timer.seconds_left <= best.seconds_left)) {
+              best = timer;
+              found = true;
+            }
+          }
+          if (id(logos_timer_on)) {
+            int32_t ms = (int32_t) (id(logos_timer_end) - millis());
+            uint32_t left = ms > 0 ? ((uint32_t) ms + 999u) / 1000u : 0u;
+            if (!found || left < best.seconds_left) {
+              best.id = "logos";
+              best.name = id(logos_timer_name);
+              best.total_seconds = id(logos_timer_total);
+              best.seconds_left = left;
+              best.is_active = true;
+              found = true;
+            }
+          }
+          if (found) {
+            id(first_active_timer) = best;
+          }
 
 voice_assistant:
   use_wake_word: true
@@ -131,6 +200,19 @@ switch:
       - voice_assistant.stop:
     on_turn_off:
       - script.execute: logos_listen
+  # Logos timers on the device (below): a ring Logos started, ended here (press, "Stop", "Okay Nabu", 15 minutes),
+  # is told to Logos. A moment later, so the press or the stop word is told first (and counted as such).
+  - id: !extend timer_ringing
+    on_turn_off:
+      - if:
+          condition:
+            lambda: return id(logos_ringing);
+          then:
+            - lambda: id(logos_ringing) = false;
+            - delay: 300ms
+            - event.trigger:
+                id: logos_stop_event
+                event_type: ring_ended
 
 # ── Logos timers: the press and the stop word reach Logos (3 Dec) ──────────────────────────────
 # A Logos timer rings as a Home Assistant announcement, so the speaker treats it as one: the official stop word
@@ -146,6 +228,7 @@ event:
     event_types:
       - press
       - stop_word
+      - ring_ended
 
 micro_wake_word:
   on_wake_word_detected:
@@ -175,3 +258,80 @@ binary_sensor:
                 - event.trigger:
                     id: logos_stop_event
                     event_type: press
+
+# ── Logos timers on the device (3 Dec) ──────────────────────────────────────────────────────────
+# The household: "make Logos the only timer system", with Home Assistant's own timers switched off. Logos keeps its timers
+# itself; this shows them as the official firmware shows a Home Assistant timer, and rings them the same way.
+#
+# Logos's Home Assistant integration (custom_components/logos, service logos.speaker_timers) calls this action on
+# every change (set, cancel, pause, +time, ringing, stopped), once a minute while one runs, and when the speaker or
+# Home Assistant reconnects:
+#
+#   logos_timers(total_seconds, seconds_left, timer_name, ringing)
+#     total_seconds > 0 and seconds_left > 0   Logos's soonest running timer: the ring shows it (Timer tick). The
+#                                              device counts it down itself between calls.
+#     total_seconds = 0                        no Logos timer running: the ring shows nothing for Logos
+#     ringing = true                           ring here: the official timer_ringing switch (its sound, the blinking
+#                                              ring, its "Stop" word, a press stops it, 15 minutes at most)
+#     ringing = false                          stop a ring Logos started (stopped somewhere else); a ring of a Home
+#                                              Assistant timer is left alone
+#
+# A Logos ring stopped here (the press, "Stop", "Okay Nabu", the 15-minute cap) fires the Stop event's `ring_ended`, so
+# Logos stops that timer and the ringing on every other speaker.
+#
+# How the ring is drawn: the official control_leds asks two scripts whether a timer runs (check_if_timers_active) and
+# which is soonest (fetch_first_active_timer); the Timer tick effect draws first_active_timer. Both scripts are replaced
+# by versions that count Logos's timer too (Home Assistant's timers exactly as before; the soonest of all is shown).
+# The replacements also no longer read the first of an empty list of Home Assistant timers.
+
+api:
+  actions:
+    - action: logos_timers
+      variables:
+        total_seconds: int
+        seconds_left: int
+        timer_name: string
+        ringing: bool
+      then:
+        - lambda: |-
+            if (total_seconds > 0 && seconds_left > 0) {
+              id(logos_timer_on) = true;
+              id(logos_timer_total) = (uint32_t) std::max<int32_t>(total_seconds, seconds_left);
+              id(logos_timer_end) = millis() + (uint32_t) std::min<int32_t>(seconds_left, 86400) * 1000u;
+              id(logos_timer_name) = std::string(timer_name.c_str(), timer_name.size());
+            } else {
+              id(logos_timer_on) = false;
+            }
+        - if:
+            condition:
+              lambda: return ringing;
+            then:
+              - if:
+                  condition:
+                    switch.is_off: timer_ringing
+                  then:
+                    - lambda: id(logos_ringing) = true;
+                    - switch.turn_on: timer_ringing
+            else:
+              - if:
+                  condition:
+                    lambda: return id(logos_ringing);
+                  then:
+                    # Cleared first: stopped by Logos is not "ended here".
+                    - lambda: id(logos_ringing) = false;
+                    - switch.turn_off: timer_ringing
+        - script.execute: control_leds
+
+# Home Assistant's timers tick the LED ring once a second (on_timer_tick); Logos's timer is counted down here.
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(logos_timer_on);
+          then:
+            - lambda: |-
+                if ((int32_t) (id(logos_timer_end) - millis()) <= 0) {
+                  id(logos_timer_on) = false;      // Logos rings it (ringing = true) in a moment
+                }
+            - script.execute: control_leds
