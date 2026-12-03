@@ -35,8 +35,33 @@ while muted; once a minute when the pipeline has no wake word engine); no duckin
 waits for a name; ducking, LEDs and the wake sound on Home Assistant's "wake word detected"; mute
 stops the streaming. The LED ring, buttons, media player, timers and the stop word are the
 official ones. Two things behave differently: the center button no longer starts a question
-(one press stops what is running, as before; say a name instead), and "Okay Nabu" stops the
-current run instead of starting one.
+by a single press (one press stops what is running, as before; say a name, or hold the button), and
+"Okay Nabu" stops the current run instead of starting one.
+
+One addition (3 Dec): an event entity **Stop** (event types `press` and `stop_word`). A Logos timer rings
+as a Home Assistant announcement; the device's own "Stop" word (on from a second into every
+announcement) and a press of the center button cut that announcement short on the device, but nothing
+told Logos, so the timer rang again 20 seconds later. Now both fire this event, the integration passes
+it to Logos, and Logos stops the timer. The official press and stop word still do exactly what they did.
+
+## The button (3 Dec)
+
+What the center button does is set in Logos, for the household: Settings › Speaker › The speaker's
+button (the household's admin changes it).
+
+| Press | Where it is decided | What it does |
+| --- | --- | --- |
+| Press | the firmware (official) | stops what is playing; a ringing Logos timer stops too (the Stop event) |
+| Hold (1 s) | Logos | talk to the household agent (default), another agent of the household, or nothing |
+| Double press | Logos | nothing (default), stop all timers, or one of the household's quick commands |
+| Triple press | | nothing |
+
+The official firmware already sends double, triple and long presses to Home Assistant (the
+**Button press** event entity). The integration below passes them to Logos (`POST /api/v2/voice/button`)
+and does what Logos answers: for Hold, `assist_satellite.start_conversation` (the speaker says "Yes?"
+in that agent's voice and listens, no wake word needed; Logos gives the words to that agent); for a
+double press, `assist_satellite.announce` of what was done. So Hold and Double press need only the
+integration; the Stop event needs this firmware.
 
 ## Building
 
@@ -100,6 +125,10 @@ Assistant sets it on the device when it adopts it, and an update keeps it.
 Makes Logos a conversation agent in Home Assistant: the words the speaker heard go to Logos
 (`POST /api/v2/voice/converse`), and Logos's answer is spoken. An answer ending in a question
 keeps the speaker listening (continued conversation).
+
+Since 0.2.0 it also passes the speaker's button presses to Logos (see "The button" above): it listens
+for event entities of ESPHome devices that are voice satellites, and needs Home Assistant 2025.4 or
+newer (`assist_satellite.start_conversation`).
 
 Install: copy `custom_components/logos` into Home Assistant's `/config/custom_components/`,
 restart Home Assistant, then Settings › Devices & services › Add integration › Logos, with

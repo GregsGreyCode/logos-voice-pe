@@ -15,10 +15,14 @@
 #   - no ducking while it is only waiting for the wake word; ducking, the LEDs and the wake sound
 #     follow Home Assistant's "wake word detected" instead of the on-device one
 #   - mute (switch or side slider) stops the streaming, unmute starts it again
+#   - a "Stop" event entity (3 Dec): a press of the center button and the on-device "Stop" word are also sent to Home
+#     Assistant, so Logos can stop its own ringing timer (an announcement the device cuts short without telling anyone)
 #
 # Kept as it was: "Okay Nabu" still runs on the device; said while the speaker is streaming it
 # stops the current run (as it stops a reply in the official firmware), and listening starts
-# again. The center button the same: one press stops what is running. To ask a question, say a name.
+# again. The center button the same: one press stops what is running. To ask a question, say a name, or hold the
+# button (the official "long_press" event: Logos's integration then starts a conversation with the agent set in Logos's
+# Settings › Speaker › The speaker's button).
 #
 # Build: scripts/build-firmware (the official ESPHome image, pinned). Secrets: firmware/secrets.yaml
 # (not committed; copy secrets.example.yaml).
@@ -127,3 +131,47 @@ switch:
       - voice_assistant.stop:
     on_turn_off:
       - script.execute: logos_listen
+
+# ── Logos timers: the press and the stop word reach Logos (3 Dec) ──────────────────────────────
+# A Logos timer rings as a Home Assistant announcement, so the speaker treats it as one: the official stop word
+# (microWakeWord "Stop", on from a second into every announcement) and a press of the center button cut that ring
+# short on the device, but Logos was never told and rang again 20 seconds later. Both are now an event on this entity;
+# Logos's Home Assistant integration (custom_components/logos) passes them to Logos, which stops its ringing timer.
+# Nothing else changes: the official press and stop word still do what they did.
+event:
+  - platform: template
+    id: logos_stop_event
+    name: "Stop"
+    icon: mdi:hand-back-left
+    event_types:
+      - press
+      - stop_word
+
+micro_wake_word:
+  on_wake_word_detected:
+    # After the official handler (which has stopped the announcement): "Stop" heard on the device, not muted.
+    - if:
+        condition:
+          and:
+            - switch.is_off: master_mute_switch
+            - lambda: return wake_word == "Stop";
+        then:
+          - event.trigger:
+              id: logos_stop_event
+              event_type: stop_word
+
+binary_sensor:
+  - id: !extend center_button
+    on_multi_click:
+      # The official single press, told to Logos too (same timing and guards; the official one still does the work).
+      - timing:
+          - ON for at most 1s
+          - OFF for at least 0.25s
+        then:
+          - if:
+              condition:
+                lambda: return !id(init_in_progress) && !id(color_changed) && !id(group_volume_changed) && !id(disable_buttons).state;
+              then:
+                - event.trigger:
+                    id: logos_stop_event
+                    event_type: press
