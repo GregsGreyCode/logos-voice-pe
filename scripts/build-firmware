@@ -9,7 +9,7 @@ set -euo pipefail
 
 # ESPHome 2026.11.0; the official Voice PE 26.11.0 release was built with 2026.11.0b4.
 IMAGE="ghcr.io/esphome/esphome@sha256:6351ae811202064bb3eb49dde982609b47acd523103a66d7b9c5c1431beea055"
-CONFIG=logos-voice-pe.yaml
+CONFIG="${CONFIG:-logos-voice-pe.yaml}"
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 fw="$here/firmware"

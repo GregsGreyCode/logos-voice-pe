@@ -1,0 +1,333 @@
+# Home Assistant Voice PE, with the wake word heard in Home Assistant ("Logos streaming").
+#
+# The official firmware (esphome/home-assistant-voice-pe, pinned below) hears its wake word on the
+# device, with microWakeWord, and can only wake to the three words built into it ("Okay Nabu",
+# "Hey Jarvis", "Hey Mycroft"). This build keeps all of it (LED ring, buttons, media player,
+# timers, the stop word) and changes one thing: the speaker streams what it hears to Home
+# Assistant, whose pipeline passes it to a streaming wake word engine, Logos's `logos-wake`. That
+# wakes to each agent's name ("Hey Finn", "Hey Home") and the name picks the agent.
+#
+# What changes, and nothing else:
+#   - voice_assistant.use_wake_word: true      Home Assistant runs the wake word stage
+#   - the assistant is restarted after every run (script logos_listen), so it is always streaming,
+#     except while muted or when Home Assistant's pipeline has no wake word engine (then it retries
+#     once a minute instead of every second)
+#   - no ducking while it is only waiting for the wake word; ducking, the LEDs and the wake sound
+#     follow Home Assistant's "wake word detected" instead of the on-device one
+#   - mute (switch or side slider) stops the streaming, unmute starts it again
+#   - a "Stop" event entity (3 Dec): a press of the center button and the on-device "Stop" word are also sent to Home
+#     Assistant, so Logos can stop its own ringing timer (an announcement the device cuts short without telling anyone)
+#   - Logos timers on the device (3 Dec): an API action, logos_timers, through which Logos (via its Home Assistant
+#     integration) shows its soonest timer on the LED ring exactly as a Home Assistant timer is shown ("Timer tick",
+#     the shrinking segment) and rings a finished one with the device's own timer ring (its sound, its "Stop" word,
+#     the button, the 15-minute cap). Home Assistant's own timers still work as before.
+#
+# Kept as it was: "Okay Nabu" still runs on the device; said while the speaker is streaming it
+# stops the current run (as it stops a reply in the official firmware), and listening starts
+# again. The center button the same: one press stops what is running. To ask a question, say a name, or hold the
+# button (the official "long_press" event: Logos's integration then starts a conversation with the agent set in Logos's
+# Settings › Speaker › The speaker's button).
+#
+# Build: scripts/build-firmware (the official ESPHome image, pinned). Secrets: firmware/secrets.yaml
+# (not committed; copy secrets.example.yaml).
+
+packages:
+  voice_pe: !include official-26.11.0-mic-test.yaml
+
+# The device keeps the official name (home-assistant-voice-xxxxxx), so Home Assistant and the
+# over-the-air update find it where they always have.
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - id: !extend ota_esphome
+    password: !secret ota_password
+
+# The API key: as in the official firmware, Home Assistant sets it when it adopts the device
+# (`encryption:` with no key), so an over-the-air update keeps the one it has.
+
+globals:
+  # Seconds before listening starts again: 1, or 60 after Home Assistant said it has no wake word engine.
+  - id: logos_retry_s
+    type: int
+    restore_value: no
+    initial_value: '1'
+  # True from the moment it starts listening for a name until the name is heard.
+  - id: logos_waiting_wake
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  # Logos timers on the device (below)
+  - id: logos_timer_on
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_timer_total
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  # millis() when it ends
+  - id: logos_timer_end
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: logos_timer_name
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  # The ring going on now was started by Logos (so Logos may stop it, and is told when it ends here).
+  - id: logos_ringing
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+script:
+  - id: logos_listen
+    mode: restart
+    then:
+      - delay: !lambda return id(logos_retry_s) * 1000;
+      - if:
+          condition:
+            and:
+              - api.connected:
+              - switch.is_off: master_mute_switch
+              - not: voice_assistant.is_running
+          then:
+            - lambda: |-
+                id(logos_retry_s) = 1;
+                id(logos_waiting_wake) = true;
+            - voice_assistant.start:
+  # Logos timers on the device (below): the two official scripts that find the timer to draw, replaced
+  - id: !remove check_if_timers_active
+  - id: !remove fetch_first_active_timer
+  # As the official one, and Logos's timer counts.
+  - id: check_if_timers_active
+    then:
+      - lambda: |-
+          bool output = id(logos_timer_on);
+          for (const auto &timer : id(va).get_timers()) {
+            if (timer.is_active) {
+              output = true;
+            }
+          }
+          id(is_timer_active) = output;
+  # As the official one (the active timer with the fewest seconds left), Logos's timer among them.
+  - id: fetch_first_active_timer
+    then:
+      - lambda: |-
+          voice_assistant::Timer best{};
+          bool found = false;
+          for (const auto &timer : id(va).get_timers()) {
+            if (timer.is_active && (!found || timer.seconds_left <= best.seconds_left)) {
+              best = timer;
+              found = true;
+            }
+          }
+          if (id(logos_timer_on)) {
+            int32_t ms = (int32_t) (id(logos_timer_end) - millis());
+            uint32_t left = ms > 0 ? ((uint32_t) ms + 999u) / 1000u : 0u;
+            if (!found || left < best.seconds_left) {
+              best.id = "logos";
+              best.name = id(logos_timer_name);
+              best.total_seconds = id(logos_timer_total);
+              best.seconds_left = left;
+              best.is_active = true;
+              found = true;
+            }
+          }
+          if (found) {
+            id(first_active_timer) = best;
+          }
+
+voice_assistant:
+  use_wake_word: true
+  on_client_connected:
+    - script.execute: logos_listen
+  on_start:
+    # The official on_start ducks the music at the start of every run; a run that only waits for a
+    # name must not, or the music would stay 20 dB down all day.
+    - if:
+        condition:
+          lambda: return id(logos_waiting_wake);
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 0
+              duration: 0.0s
+  on_wake_word_detected:
+    # Home Assistant heard a name: what the official firmware does on an on-device detection.
+    - lambda: id(logos_waiting_wake) = false;
+    - mixer_speaker.apply_ducking:
+        id: media_mixing_input
+        decibel_reduction: 20
+        duration: 0.0s
+    - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+    - script.execute: control_leds
+    - if:
+        condition:
+          switch.is_on: wake_sound
+        then:
+          - script.execute:
+              id: play_sound
+              priority: true
+              sound_file: "wake_word_triggered_sound"
+  on_error:
+    - if:
+        condition:
+          lambda: return code == "wake-engine-missing" || code == "wake-provider-missing";
+        then:
+          - logger.log:
+              level: WARN
+              format: "The pipeline has no streaming wake word engine; trying again in a minute"
+          - lambda: id(logos_retry_s) = 60;
+          - script.execute: logos_listen
+  on_end:
+    # Runs after the official on_end, which waits until the run is over (LEDs back to idle).
+    - lambda: id(logos_waiting_wake) = false;
+    - script.execute: logos_listen
+
+switch:
+  - id: !extend master_mute_switch
+    on_turn_on:
+      - script.stop: logos_listen
+      - voice_assistant.stop:
+    on_turn_off:
+      - script.execute: logos_listen
+  # Logos timers on the device (below): a ring Logos started, ended here (press, "Stop", "Okay Nabu", 15 minutes),
+  # is told to Logos. A moment later, so the press or the stop word is told first (and counted as such).
+  - id: !extend timer_ringing
+    on_turn_off:
+      - if:
+          condition:
+            lambda: return id(logos_ringing);
+          then:
+            - lambda: id(logos_ringing) = false;
+            - delay: 300ms
+            - event.trigger:
+                id: logos_stop_event
+                event_type: ring_ended
+
+# ── Logos timers: the press and the stop word reach Logos (3 Dec) ──────────────────────────────
+# A Logos timer rings as a Home Assistant announcement, so the speaker treats it as one: the official stop word
+# (microWakeWord "Stop", on from a second into every announcement) and a press of the center button cut that ring
+# short on the device, but Logos was never told and rang again 20 seconds later. Both are now an event on this entity;
+# Logos's Home Assistant integration (custom_components/logos) passes them to Logos, which stops its ringing timer.
+# Nothing else changes: the official press and stop word still do what they did.
+event:
+  - platform: template
+    id: logos_stop_event
+    name: "Stop"
+    icon: mdi:hand-back-left
+    event_types:
+      - press
+      - stop_word
+      - ring_ended
+
+micro_wake_word:
+  on_wake_word_detected:
+    # After the official handler (which has stopped the announcement): "Stop" heard on the device, not muted.
+    - if:
+        condition:
+          and:
+            - switch.is_off: master_mute_switch
+            - lambda: return wake_word == "Stop";
+        then:
+          - event.trigger:
+              id: logos_stop_event
+              event_type: stop_word
+
+binary_sensor:
+  - id: !extend center_button
+    on_multi_click:
+      # The official single press, told to Logos too (same timing and guards; the official one still does the work).
+      - timing:
+          - ON for at most 1s
+          - OFF for at least 0.25s
+        then:
+          - if:
+              condition:
+                lambda: return !id(init_in_progress) && !id(color_changed) && !id(group_volume_changed) && !id(disable_buttons).state;
+              then:
+                - event.trigger:
+                    id: logos_stop_event
+                    event_type: press
+
+# ── Logos timers on the device (3 Dec) ──────────────────────────────────────────────────────────
+# The household: "make Logos the only timer system", with Home Assistant's own timers switched off. Logos keeps its timers
+# itself; this shows them as the official firmware shows a Home Assistant timer, and rings them the same way.
+#
+# Logos's Home Assistant integration (custom_components/logos, service logos.speaker_timers) calls this action on
+# every change (set, cancel, pause, +time, ringing, stopped), once a minute while one runs, and when the speaker or
+# Home Assistant reconnects:
+#
+#   logos_timers(total_seconds, seconds_left, timer_name, ringing)
+#     total_seconds > 0 and seconds_left > 0   Logos's soonest running timer: the ring shows it (Timer tick). The
+#                                              device counts it down itself between calls.
+#     total_seconds = 0                        no Logos timer running: the ring shows nothing for Logos
+#     ringing = true                           ring here: the official timer_ringing switch (its sound, the blinking
+#                                              ring, its "Stop" word, a press stops it, 15 minutes at most)
+#     ringing = false                          stop a ring Logos started (stopped somewhere else); a ring of a Home
+#                                              Assistant timer is left alone
+#
+# A Logos ring stopped here (the press, "Stop", "Okay Nabu", the 15-minute cap) fires the Stop event's `ring_ended`, so
+# Logos stops that timer and the ringing on every other speaker.
+#
+# How the ring is drawn: the official control_leds asks two scripts whether a timer runs (check_if_timers_active) and
+# which is soonest (fetch_first_active_timer); the Timer tick effect draws first_active_timer. Both scripts are replaced
+# by versions that count Logos's timer too (Home Assistant's timers exactly as before; the soonest of all is shown).
+# The replacements also no longer read the first of an empty list of Home Assistant timers.
+
+api:
+  actions:
+    - action: logos_timers
+      variables:
+        total_seconds: int
+        seconds_left: int
+        timer_name: string
+        ringing: bool
+      then:
+        - lambda: |-
+            if (total_seconds > 0 && seconds_left > 0) {
+              id(logos_timer_on) = true;
+              id(logos_timer_total) = (uint32_t) std::max<int32_t>(total_seconds, seconds_left);
+              id(logos_timer_end) = millis() + (uint32_t) std::min<int32_t>(seconds_left, 86400) * 1000u;
+              id(logos_timer_name) = std::string(timer_name.c_str(), timer_name.size());
+            } else {
+              id(logos_timer_on) = false;
+            }
+        - if:
+            condition:
+              lambda: return ringing;
+            then:
+              - if:
+                  condition:
+                    switch.is_off: timer_ringing
+                  then:
+                    - lambda: id(logos_ringing) = true;
+                    - switch.turn_on: timer_ringing
+            else:
+              - if:
+                  condition:
+                    lambda: return id(logos_ringing);
+                  then:
+                    # Cleared first: stopped by Logos is not "ended here".
+                    - lambda: id(logos_ringing) = false;
+                    - switch.turn_off: timer_ringing
+        - script.execute: control_leds
+
+# Home Assistant's timers tick the LED ring once a second (on_timer_tick); Logos's timer is counted down here.
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(logos_timer_on);
+          then:
+            - lambda: |-
+                if ((int32_t) (id(logos_timer_end) - millis()) <= 0) {
+                  id(logos_timer_on) = false;      // Logos rings it (ringing = true) in a moment
+                }
+            - script.execute: control_leds
