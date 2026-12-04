@@ -1,0 +1,47 @@
+# Logos calls this itself (see the README's "Timers"); it is described here so Home Assistant can show it.
+speaker_timers:
+  name: Speaker timers
+  description: >-
+    Shows Logos's soonest running timer on the speakers' LED ring, and starts or stops their ring. Logos calls
+    this; asked for a response, it answers speaker by speaker (ok, no_firmware, unavailable, not_a_speaker).
+  fields:
+    entity_id:
+      name: Speakers
+      description: The speakers (assist satellites) to tell.
+      required: true
+      selector:
+        entity:
+          domain: assist_satellite
+          multiple: true
+    seconds:
+      name: Length
+      description: The timer's whole length in seconds. 0 means no Logos timer is running.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+    left:
+      name: Left
+      description: Seconds left on the timer.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 86400
+          unit_of_measurement: s
+          mode: box
+    name:
+      name: Name
+      description: The timer's name, empty for none (40 characters at most).
+      default: ""
+      selector:
+        text:
+    ringing:
+      name: Ringing
+      description: Ring on the speaker (the firmware's own timer ring), or stop that ring.
+      default: false
+      selector:
+        boolean:

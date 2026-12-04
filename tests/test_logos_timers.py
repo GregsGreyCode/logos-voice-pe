@@ -119,6 +119,20 @@ async def test_unloading_removes_the_service(hass: HomeAssistant, aioclient_mock
     assert not hass.services.has_service(DOMAIN, "speaker_timers")
 
 
+async def test_the_service_is_described_for_home_assistant(hass: HomeAssistant, aioclient_mock, caplog) -> None:
+    """services.yaml: without it Home Assistant logs "Failed to load services.yaml for integration: logos" (4 Dec)."""
+    from homeassistant.helpers.service import async_get_all_descriptions
+
+    from custom_components.logos import TIMERS_SCHEMA
+    aioclient_mock.post(f"{LOGOS}{SYNC_PATH}", json={"ok": True})
+    await _setup(hass)
+    described = (await async_get_all_descriptions(hass))[DOMAIN]["speaker_timers"]
+    assert "Failed to load services.yaml" not in caplog.text
+    assert set(described["fields"]) == {str(key) for key in TIMERS_SCHEMA.schema}       # every field, and no other
+    assert described["fields"]["entity_id"]["required"] is True
+    assert described["response"] == {"optional": True}
+
+
 @pytest.fixture(autouse=True)
 def _no_conversation_dependency():
     """The integration depends on conversation; its own platform is not under test here."""
