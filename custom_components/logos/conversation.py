@@ -82,6 +82,7 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                     _LOGGER.warning("Logos answered %s", resp.status)
                 elif resp.content_type == "application/x-ndjson":
                     end: dict[str, Any] = {}
+                    first_said = {"none": True}      # nothing spoken from the stream yet
 
                     async def deltas() -> AsyncGenerator[dict]:
                         yield {"role": "assistant"}
@@ -96,6 +97,7 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                                 if first:
                                     words = words.ljust(STREAM_START_CHARS)
                                     first = False
+                                first_said["none"] = False
                                 yield {"content": words}
                             elif line.get("type") == "end":
                                 end.update(line)
@@ -103,11 +105,16 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                     async for _content in chat_log.async_add_delta_content_stream(user_input.agent_id, deltas()):
                         pass
                     streamed = True
-                    speech = str(end.get("speech") or "") or speech
+                    # A stream that ended properly is an answer too, even an empty one; one cut off before its end
+                    # line with nothing said is a failure.
+                    if end or not first_said["none"]:
+                        speech = str(end.get("speech") or "")
                     keep_listening = bool(end.get("continue"))
                 else:
                     out = await resp.json()
-                    speech = out.get("speech") or speech
+                    # Logos answered: its words, or none on purpose ("never mind", music paused, words that were not
+                    # for it). Silence is an answer, not a failure: only no answer at all says "can't reach Logos".
+                    speech = str(out.get("speech") or "")
                     keep_listening = bool(out.get("continue"))
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.warning("Logos unreachable: %s", err)
