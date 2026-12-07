@@ -4,13 +4,32 @@
       "user": {
         "title": "Connect to Logos",
         "description": "Logos's address on the home network, and the speaker token from the Logos machine (~/.config/logos/voice-converse.token).",
-        "data": {"url": "Logos address", "token": "Speaker token"}
+        "data": {
+          "url": "Logos address",
+          "token": "Speaker token"
+        }
       }
     },
     "error": {
       "cannot_connect": "Can't reach Logos at that address.",
       "invalid_auth": "Logos refused that token."
     },
-    "abort": {"already_configured": "Logos is already set up."}
+    "abort": {
+      "already_configured": "Logos is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Logos speech to text",
+        "description": "Both are off until you switch them on. Add the entity, choose it as the speech to text of your voice assistant, and only then let Logos end the listening. Ending the listening also needs STT_END=1 on the Logos machine.",
+        "data": {
+          "stt": "Add the entity “Logos Speech to text”",
+          "stt_host": "Address of Logos's speech to text (empty: the Logos address)",
+          "stt_port": "Its port",
+          "end_turn": "Let Logos end the listening when the request is whole"
+        }
+      }
+    }
   }
 }

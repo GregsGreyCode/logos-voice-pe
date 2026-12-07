@@ -28,6 +28,9 @@ response, the service answers ``{"speakers": {entity_id: "ok" | "no_firmware" | 
 so Logos falls back to announcements on a speaker without the firmware. When Home Assistant has started, and each time
 a speaker comes back (a restart, a lost connection), Logos is told (``POST /api/v2/voice/speakers``) and sends its
 timers again.
+
+Speech to text (0.5.0, stt.py): Logos's own speech to text as an entity of this integration, which lets Logos end
+the listening as soon as it has heard a whole request it does itself. Off until switched on in Configure.
 """
 from __future__ import annotations
 
@@ -53,7 +56,7 @@ from .const import (BUTTON_EVENTS, BUTTON_PATH, BUTTON_TIMEOUT_S, CONF_TOKEN, CO
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.CONVERSATION]
+PLATFORMS = [Platform.CONVERSATION, Platform.STT]     # stt.py adds its entity only when switched on (Configure)
 FRESH_S = 10        # a press older than this is a restored state, not a press
 
 TIMERS_SCHEMA = vol.Schema({
@@ -67,6 +70,7 @@ TIMERS_SCHEMA = vol.Schema({
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_options_changed))
     entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _button_listener(hass, entry)))
     if not hass.services.has_service(DOMAIN, SERVICE_TIMERS):
         async def timers(call: ServiceCall) -> ServiceResponse:
@@ -76,6 +80,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _speaker_listener(hass, entry)))
     entry.async_on_unload(async_at_started(hass, lambda _hass: _schedule_sync(hass, entry, 0)))
     return True
+
+
+async def _options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Configure was saved (the speech to text entity, ending the listening): set up again with the new choices."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

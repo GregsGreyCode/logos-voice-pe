@@ -12,7 +12,7 @@ spec doc's Voice tab.
 | `firmware/` | ESPHome config built on the official Voice PE config (pinned), changed only so the wake word is heard in Home Assistant |
 | `scripts/build-firmware` | Builds it with the official ESPHome Docker image (pinned); never touches the device |
 | `scripts/wake-bench.py` | Measures Logos's wake word service over Wyoming (detections, false wakes, latency, CPU) |
-| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers on the speakers |
+| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers on the speakers, and (0.5.0, off until switched on) Logos's speech to text as an entity so Logos can end the listening |
 | `tests/` | The integration's tests, in a real Home Assistant with the speakers and Logos stubbed (see "Testing the integration") |
 | `wake-words/`, `training/` | Unused: the trained-model plan (microWakeWord on the device) was dropped for "Logos streaming" |
 
@@ -197,11 +197,99 @@ the speakers (3 Dec, see "Timers"); on, Home Assistant's own intents (its timers
 To update it (0.2.0 to 0.3.0): copy `custom_components/logos` over the old one, restart Home Assistant (no need to
 add the integration again).
 
+## Logos ends the listening itself (0.5.0, 7 Dec; off by default, not yet tried on the speaker)
+
+**The problem.** Home Assistant decides when you have finished speaking, and a TV keeps it listening for up to 15
+seconds. Its own Wyoming speech to text sends all the audio before it reads anything, so Logos's speech to text
+(`logos-stt`) cannot say "that was the whole request".
+
+**What 0.5.0 adds.** A speech to text entity of this integration, "Logos Speech to text" (`stt.py`). It talks to the
+same `logos-stt` (Wyoming, port 10300 on the Logos machine) and can read while it sends. At a pause `logos-stt`
+sends it the words so far; it asks Logos whether they are a whole request Logos does itself (`POST
+/api/v2/voice/complete`, the speaker token, answer yes or no, nothing is done by asking); on yes it stops taking
+audio and returns the words. Home Assistant then moves on, and its "speech to text ended" event stops the speaker's
+microphone (ESPHome's `voice_assistant` does that for providers that end the speech themselves). Everything else
+waits for Home Assistant's own silence detection, as today. The whole design, what counts as a whole request and
+the risks are in the Logos repo, `docs/voice.md`, "Logos ends the listening itself".
+
+Nothing changes when you only update: the entity does not exist until you add it in Configure, and it does not end
+anything until the second switch is on.
+
+### Trying it, step by step
+
+Do each step on its own and say a few commands at the speaker before the next. Steps 1 to 4 must leave everything
+as it is today.
+
+1. **Logos first** (any time before step 5): Logos must have the change (`gateway/voice_complete.py`). Nothing to
+   switch on yet.
+2. **Update the integration.** Copy `custom_components/logos` over the old one in Home Assistant's
+   `/config/custom_components/` and restart Home Assistant. Settings › Devices & services › Logos now shows
+   version 0.5.0 and a **Configure** button. No new entity yet.
+3. **Add the entity.** Logos › Configure:
+   - "Add the entity “Logos Speech to text”": on.
+   - "Address of Logos's speech to text": leave empty (it uses the Logos address's host), or the address `logos-stt`
+     listens on (`TTS_BIND` in `~/.config/logos/speaker` on the Logos machine) if that is another one.
+   - "Its port": 10300 (`STT_PORT` there).
+   - "Let Logos end the listening": **off** for now.
+   Submit. The integration reloads and the entity `stt.logos_speech_to_text` appears.
+4. **Use it.** Settings › Voice assistants › the speaker's assistant › Speech-to-text: choose "Logos Speech to
+   text" (language English) instead of the Wyoming one ("logos"). Save. Try the speaker: it must behave exactly
+   as before (with the switch off the entity sends what Home Assistant's Wyoming client sends, no more).
+5. **Switch it on in Logos.** On the Logos machine add `STT_END=1` to `~/.config/logos/speaker` and run
+   `scripts/logos-agent up household`. `docker logs logos-stt` then starts with "… a whole request ends the turn
+   (STT_END=1) …". Still no change at the speaker.
+6. **Switch it on here.** Logos › Configure › "Let Logos end the listening": on. Submit.
+7. **Try it with the TV on.** "Turn off the kitchen lights", "what time is it", "set a timer for two minutes":
+   the speaker should answer about half a second after your last word. A question for the agent should wait as it
+   does today. In Logos, the agent's Activity shows (when someone has a voice print) "Listened 2.6 s, stopped by Logos: the request was whole" on
+   the request; `docker logs logos-stt` shows "at a pause: 2.3 s so far in 0.14 s" and "ended here: a whole
+   request".
+
+Optional, on the Logos machine: `STT_LISTEN_MAX_S=10` in the same file stops the listening after 10 s whatever is
+heard (3 to 14; it needs step 6 too).
+
+### What to watch for
+
+- **Being cut off.** A pause of 0.4 s in the middle of a longer request whose start is a request of its own ("set a
+  timer for five minutes … and thirty seconds") ends it at the pause. If that happens in normal use, switch step 6
+  off and note what was said.
+- **The LED ring** may stay on its "listening" pattern until the answer starts: the official firmware changes to
+  "thinking" on Home Assistant's "silence detected" event, which is not sent when the speech to text ends the
+  listening itself. Cosmetic; a firmware change (`on_stt_end`) would fix it and is not made here.
+- **A loud TV** leaves no pause, so nothing ends early: Home Assistant decides, as today.
+- **Home Assistant version.** Written against Home Assistant 2026.2.3 (the tests run in it). It uses the speech to
+  text entity as Home Assistant's own Wyoming integration does, an options flow, and nothing from the `wyoming`
+  package (the wire format is written out in `stt.py`).
+
+### Switching back
+
+Any one of these is enough, quickest first:
+
+1. Logos › Configure › "Let Logos end the listening": off. The entity is Home Assistant's own client again.
+2. Settings › Voice assistants › the assistant › Speech-to-text: back to the Wyoming one ("logos").
+3. On the Logos machine: remove `STT_END=1` from `~/.config/logos/speaker`, `scripts/logos-agent up household`.
+
+To remove the entity as well: Configure › "Add the entity": off (after step 2, or the assistant has no speech to
+text). Going back to 0.4.1 of the integration is also fine: put the old folder back and restart, after step 2.
+
 ## Testing the integration
 
-In a real Home Assistant, with the speakers' firmware actions and Logos stubbed (Python 3.13 or newer):
+In a real Home Assistant, with the speakers' firmware actions and Logos stubbed (Python 3.13 or newer). The speech
+to text tests (0.5.0) also set up Home Assistant's conversation and voice pipeline, and use the `wyoming` package
+for the stand-in server:
 
 ```
-uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component
+uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component wyoming numpy \
+    hassil==3.5.0 home-assistant-intents==2026.1.28 pymicro-vad==1.0.1 pyspeex-noise==1.0.2 mutagen==1.47.0 ha-ffmpeg==3.2.2
 .venv/bin/python -m pytest -q
+```
+
+(The pinned ones are what Home Assistant 2026.2.3's conversation, assist_pipeline, tts and ffmpeg ask for; with
+another Home Assistant, take the versions from their `manifest.json`.)
+
+One test runs Logos's own speech to text server code (without its models) against the entity. It is skipped unless
+a checkout of Logos that has the change is named:
+
+```
+LOGOS_REPO=~/logos .venv/bin/python -m pytest -q tests/test_logos_stt.py
 ```

@@ -16,3 +16,14 @@ DEVICE_ACTION = "logos_timers"      # the firmware's API action (firmware/logos-
 SYNC_PATH = "/api/v2/voice/speakers"
 SYNC_TIMEOUT_S = 10
 SYNC_DELAY_S = 3                    # after a speaker comes back: its actions are registered by then
+# Logos's speech to text as an entity of this integration (0.5.0), so that Logos can end the listening itself.
+# Options (Settings > Devices & services > Logos > Configure), all off until switched on:
+CONF_STT = "stt"                    # add the entity "Logos Speech to text"
+CONF_STT_HOST = "stt_host"          # where logos-stt listens ("": the host of the Logos address)
+CONF_STT_PORT = "stt_port"
+CONF_END = "end_turn"               # let Logos end the listening when the request is whole
+STT_PORT = 10300                    # Wyoming's usual port for speech to text
+COMPLETE_PATH = "/api/v2/voice/complete"
+COMPLETE_TIMEOUT_S = 2              # the yes or no; no answer in time is a no
+STT_CONNECT_TIMEOUT_S = 5
+STT_TRANSCRIPT_TIMEOUT_S = 30       # the words, after the audio ended
