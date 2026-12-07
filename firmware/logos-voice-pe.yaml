@@ -53,11 +53,12 @@ ota:
 # (`encryption:` with no key), so an over-the-air update keeps the one it has.
 
 globals:
-  # Seconds before listening starts again: 1, or 60 after Home Assistant said it has no wake word engine.
-  - id: logos_retry_s
+  # Milliseconds before listening starts again (7 Dec): 100 after an answer (the 1 s it waited cost every next
+  # "Alexa" said soon after), 1000 after an error (no tight loop), 60000 when Home Assistant has no wake word engine.
+  - id: logos_retry_ms
     type: int
     restore_value: no
-    initial_value: '1'
+    initial_value: '100'
   # True from the moment it starts listening for a name until the name is heard.
   - id: logos_waiting_wake
     type: bool
@@ -92,7 +93,7 @@ script:
   - id: logos_listen
     mode: restart
     then:
-      - delay: !lambda return id(logos_retry_s) * 1000;
+      - delay: !lambda return id(logos_retry_ms);
       - if:
           condition:
             and:
@@ -101,7 +102,7 @@ script:
               - not: voice_assistant.is_running
           then:
             - lambda: |-
-                id(logos_retry_s) = 1;
+                id(logos_retry_ms) = 100;
                 id(logos_waiting_wake) = true;
             - voice_assistant.start:
   # Logos timers on the device (below): the two official scripts that find the timer to draw, replaced
@@ -186,8 +187,10 @@ voice_assistant:
           - logger.log:
               level: WARN
               format: "The pipeline has no streaming wake word engine; trying again in a minute"
-          - lambda: id(logos_retry_s) = 60;
+          - lambda: id(logos_retry_ms) = 60000;
           - script.execute: logos_listen
+        else:
+          - lambda: id(logos_retry_ms) = 1000;     # any other error: a second before trying again (on_end follows)
   on_end:
     # Runs after the official on_end, which waits until the run is over (LEDs back to idle).
     - lambda: id(logos_waiting_wake) = false;
