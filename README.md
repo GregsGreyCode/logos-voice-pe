@@ -205,3 +205,9 @@ In a real Home Assistant, with the speakers' firmware actions and Logos stubbed 
 uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component
 .venv/bin/python -m pytest -q
 ```
+
+## Licence
+
+MIT (see `LICENSE`). The files in `firmware/` are based on the
+[Home Assistant Voice Preview Edition firmware](https://github.com/esphome/home-assistant-voice-pe),
+whose configuration files are MIT licensed, copyright ESPHome.
