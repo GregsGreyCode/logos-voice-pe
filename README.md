@@ -215,6 +215,6 @@ uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-c
 
 ## Licence
 
-MIT (see `LICENSE`). The files in `firmware/` are based on the
+MIT (see `LICENSE`, and `NOTICE` for the firmware's origin). The files in `firmware/` are based on the
 [Home Assistant Voice Preview Edition firmware](https://github.com/esphome/home-assistant-voice-pe),
 whose configuration files are MIT licensed, copyright ESPHome.
