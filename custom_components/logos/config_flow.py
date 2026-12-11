@@ -12,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import CONF_TOKEN, CONF_URL, DOMAIN, PATH
 
 SCHEMA = vol.Schema({
-    vol.Required(CONF_URL, default="http://192.0.2.20:8091"): str,
+    vol.Required(CONF_URL): str,
     vol.Required(CONF_TOKEN): str,
 })
 

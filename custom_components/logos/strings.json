@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to Logos",
-        "description": "Logos's address on the home network, and the speaker token from the Logos machine (~/.config/logos/voice-converse.token).",
+        "description": "Logos's address on the home network (http://its-address:8091), and the speaker token from the Logos machine (~/.config/logos/voice-converse.token).",
         "data": {"url": "Logos address", "token": "Speaker token"}
       }
     },

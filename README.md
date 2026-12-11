@@ -187,15 +187,22 @@ newer (`assist_satellite.start_conversation`).
 Since 0.3.0: the service `logos.speaker_timers` and the sync when a speaker comes back (see "Timers" above). The
 Logos user's Home Assistant token (Logos's `~/.config/logos/home-assistant`) calls it; nothing to set up.
 
-Install: copy `custom_components/logos` into Home Assistant's `/config/custom_components/`,
-restart Home Assistant, then Settings › Devices & services › Add integration › Logos, with
-Logos's address (`http://192.0.2.20:8091`) and the token from
+Install with [HACS](https://hacs.xyz): HACS › ⋮ › Custom repositories, add
+`https://github.com/GregsGreyCode/logos-voice-pe` as an **Integration**, then download "Logos" and restart Home
+Assistant. Or in one step:
+
+[![Add this repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=GregsGreyCode&repository=logos-voice-pe&category=integration)
+
+Without HACS: copy `custom_components/logos` into Home Assistant's `/config/custom_components/` and restart.
+
+Then Settings › Devices & services › Add integration › Logos, with
+Logos's address on your home network (for example `http://192.0.2.20:8091`) and the token from
 `~/.config/logos/voice-converse.token` on the Logos machine. Then pick "Logos" as the
 conversation agent of the speaker's assistant. "Prefer handling commands locally": off once Logos's timers are on
 the speakers (3 Dec, see "Timers"); on, Home Assistant's own intents (its timers, its lights) answer first.
 
-To update it (0.2.0 to 0.3.0): copy `custom_components/logos` over the old one, restart Home Assistant (no need to
-add the integration again).
+To update it: HACS offers the new release; or copy `custom_components/logos` over the old one. Restart Home
+Assistant either way (no need to add the integration again).
 
 ## Testing the integration
 
