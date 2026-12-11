@@ -13,10 +13,6 @@ CONFIG="${CONFIG:-logos-voice-pe.yaml}"
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 fw="$here/firmware"
-if [ ! -f "$fw/secrets.yaml" ]; then
-  echo "firmware/secrets.yaml is missing: copy firmware/secrets.example.yaml and fill it in." >&2
-  exit 1
-fi
 mkdir -p "$fw/.esphome" "$fw/build"
 
 command="${1:-compile}"

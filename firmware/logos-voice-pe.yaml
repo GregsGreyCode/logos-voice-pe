@@ -28,10 +28,20 @@
 # button (the official "long_press" event: Logos's integration then starts a conversation with the agent set in Logos's
 # Settings › Speaker › The speaker's button).
 #
-# Build: scripts/build-firmware (the official ESPHome image, pinned). Secrets: firmware/secrets.yaml
-# (not committed; copy secrets.example.yaml).
+# Build: scripts/build-firmware (the official ESPHome image, pinned). It needs no secrets.
 
 packages:
+  # As the official factory build does: while the speaker is being given its Wi-Fi over Bluetooth the assistant waits
+  # (it must come before the official config, so this wait runs first).
+  wait_for_bluetooth:
+    voice_assistant:
+      on_client_connected:
+        - wait_until:
+            not: ble.enabled
+        - delay: 2s
+    wifi:
+      on_disconnect:
+        - ble.enable:
   voice_pe:
     url: https://github.com/esphome/home-assistant-voice-pe
     ref: 26.11.0
@@ -41,13 +51,33 @@ packages:
 # The device keeps the official name (home-assistant-voice-xxxxxx), so Home Assistant and the
 # over-the-air update find it where they always have.
 
-wifi:
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
+# No Wi-Fi name or password and no update password in the build (11 Dec), as in the official firmware: the speaker is
+# given its Wi-Fi over Bluetooth (Home Assistant's app offers it, or https://web.esphome.io), so one built file serves
+# every household and can be published. These are the official factory build's parts for that, without its own update
+# source (which would put the official firmware back).
 
-ota:
-  - id: !extend ota_esphome
-    password: !secret ota_password
+wifi:
+  on_connect:
+    - delay: 5s  # time for the Bluetooth set-up to hear the result
+    - ble.disable:
+    - script.execute: control_leds
+
+improv_serial:
+
+esp32_ble:
+  name: ha-voice-pe
+
+esp32_improv:
+  authorizer: center_button
+  on_start:
+    - lambda: id(improv_ble_in_progress) = true;
+    - script.execute: control_leds
+  on_provisioned:
+    - lambda: id(improv_ble_in_progress) = false;
+    - script.execute: control_leds
+  on_stop:
+    - lambda: id(improv_ble_in_progress) = false;
+    - script.execute: control_leds
 
 # The API key: as in the official firmware, Home Assistant sets it when it adopts the device
 # (`encryption:` with no key), so an over-the-air update keeps the one it has.

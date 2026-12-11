@@ -120,8 +120,7 @@ integration; the Stop event needs this firmware.
 ## Building
 
 ```
-cp firmware/secrets.example.yaml firmware/secrets.yaml    # Wi-Fi and OTA password; never committed
-scripts/build-firmware                                    # about 15 minutes the first time
+scripts/build-firmware                                    # about 15 minutes the first time; needs no secrets
 ```
 
 It prints the two images and their SHA-256:
@@ -169,10 +168,13 @@ device no longer matters (the pipeline's streaming wake word engine does).
 
 ## Secrets
 
-The Wi-Fi name and password and the OTA password go in `firmware/secrets.yaml` on the build
-machine (`firmware/secrets.example.yaml` shows the keys). That file is never committed (see
-`.gitignore`). The API key is not in the config at all: as in the official firmware, Home
-Assistant sets it on the device when it adopts it, and an update keeps it.
+There are none in the build (11 Dec): no Wi-Fi name or password and no update password, as in the
+official firmware, so one built file serves every household. A speaker that has never been on the
+Wi-Fi is given it over Bluetooth (Home Assistant's app offers it, or https://web.esphome.io); one
+that already has it keeps it across an update. The API key is not in the config either: Home
+Assistant sets it on the device when it adopts it, and an update keeps it. A speaker still running
+a build from before 11 Dec asks for that build's update password once more, for the update that
+replaces it.
 
 ## The Home Assistant integration (`custom_components/logos`)
 
