@@ -298,7 +298,7 @@ as it is today.
    switch on yet.
 2. **Update the integration.** Copy `custom_components/logos` over the old one in Home Assistant's
    `/config/custom_components/` and restart Home Assistant. Settings › Devices & services › Logos now shows
-   version 0.5.0 and a **Configure** button. No new entity yet.
+   version 0.6.0 and a **Configure** button. No new entity yet.
 3. **Add the entity.** Logos › Configure:
    - "Add the entity “Logos Speech to text”": on.
    - "Address of Logos's speech to text": leave empty (it uses the Logos address's host), or the address `logos-stt`
@@ -322,14 +322,34 @@ as it is today.
 Optional, on the Logos machine: `STT_LISTEN_MAX_S=10` in the same file stops the listening after 10 s whatever is
 heard (3 to 14; it needs step 6 too).
 
+### A TV that keeps it listening (0.6.0; the speaker test `tv_end` in Logos, off by default)
+
+With a TV on, a request that is not a fixed command (a question for the agent, say) used to wait until Home Assistant
+gave up, up to 15 seconds. Logos can now end it about 2 seconds after your last word, when only something at least
+15 dB quieter than you has followed since. Nothing is needed on the speaker beyond the entity and "Let Logos end the
+listening" (above): the integration (0.6.0) tells `logos-stt` it reads the new event `logos-tail`, and when one
+comes it asks `POST /api/v2/voice/complete` again with `{"text", "tail": seconds, "device": the speaker that is
+listening}`. Logos says yes only with the test switch on, the speaker's TV on (read only; Logos never changes the TV),
+and words that are more than the name and do not end as if more is coming. Yes ends the listening as in the
+steps above. The design, the numbers and the risks are in the Logos repo, `docs/voice.md`, "A TV that keeps the
+speaker listening: Logos ends it". Switch it on in Logos, Settings › Speaker › Tests, "End listening early when a TV
+keeps it open"; off, or either switch above off, is as before. It does not touch the firmware's behaviour beyond
+the ring (below), and it needs no Home Assistant setting: the "finished speaking" setting is silence only and a TV is
+never silence to it.
+
+**The next firmware** (one change, for the ring): `on_stt_end` sets the "thinking" look when Logos ended the listening,
+because Home Assistant sends no "silence detected" then. Without it, everything works and the ring shows "listening"
+a little too long. Compile with `scripts/build-firmware`.
+
 ### What to watch for
 
 - **Being cut off.** A pause of 0.4 s in the middle of a longer request whose start is a request of its own ("set a
   timer for five minutes … and thirty seconds") ends it at the pause. If that happens in normal use, switch step 6
   off and note what was said.
-- **The LED ring** may stay on its "listening" pattern until the answer starts: the official firmware changes to
-  "thinking" on Home Assistant's "silence detected" event, which is not sent when the speech to text ends the
-  listening itself. Cosmetic; a firmware change (`on_stt_end`) would fix it and is not made here.
+- **The LED ring** stays on its "listening" pattern until the answer starts, on the firmware before the one that has `on_stt_end`: the
+  official firmware changes to "thinking" on Home Assistant's "silence detected" event, which is not sent when the
+  speech to text ends the listening itself. That firmware also changes to "thinking" on the "speech to text ended"
+  event (`on_stt_end`), and does nothing there when "silence detected" already did.
 - **A loud TV** leaves no pause, so nothing ends early: Home Assistant decides, as today.
 - **Home Assistant version.** Written against Home Assistant 2026.2.3 (the tests run in it). It uses the speech to
   text entity as Home Assistant's own Wyoming integration does, an options flow, and nothing from the `wyoming`

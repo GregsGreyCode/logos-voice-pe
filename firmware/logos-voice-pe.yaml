@@ -426,6 +426,16 @@ voice_assistant:
           - script.execute: logos_listen
         else:
           - lambda: id(logos_retry_ms) = 1000;     # any other error: a second before trying again (on_end follows)
+  on_stt_end:
+    # Logos ended the listening itself (the integration's speech to text, 0.6.0): Home Assistant then sends no "silence
+    # detected" event, so without this the ring would go on showing "listening" while the answer is made. When it did
+    # send one the phase is already "thinking" and nothing is done, so the animation is not restarted.
+    - if:
+        condition:
+          lambda: return id(voice_assistant_phase) != ${voice_assist_thinking_phase_id};
+        then:
+          - lambda: id(voice_assistant_phase) = ${voice_assist_thinking_phase_id};
+          - script.execute: control_leds
   on_listening:
     # After the official one (STT started: the microphone is open for the words). Thinking begins again from the fast breath.
     - lambda: id(logos_think_slow) = false;

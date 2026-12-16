@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
 from custom_components.logos.const import COMPLETE_PATH, DOMAIN, SYNC_PATH
 from custom_components.logos.stt import LogosSpeechToText
@@ -38,8 +39,9 @@ class Server:
     """A speech to text server that knows ``logos-stream``: after ``heard_after`` chunks it sends ``heard`` (the
     words so far), after ``stop_after`` chunks ``logos-stop``; ``old``: one that knows none of it."""
 
-    def __init__(self, heard=(), heard_after=10, stop_after=0, old=False, final="all of it"):
+    def __init__(self, heard=(), heard_after=10, stop_after=0, old=False, final="all of it", tail_after=0):
         self.heard, self.heard_after, self.stop_after, self.old, self.final = list(heard), heard_after, stop_after, old, final
+        self.tail_after, self.last = tail_after, 0         # tail_after (0.6.0): chunks after which logos-tail is sent
         self.events: list[tuple[str, dict]] = []      # what the client sent, without the audio
         self.chunks = self.samples = 0
         self.port = 0
@@ -60,7 +62,10 @@ class Server:
                     if self.reads and not outer.old:
                         if outer.heard and outer.chunks % outer.heard_after == 0:
                             text = outer.heard.pop(0)
+                            outer.last = outer.samples
                             await self.write_event(Event("logos-heard", {"text": text, "samples": outer.samples}))
+                        if outer.tail_after and outer.chunks == outer.tail_after and outer.last:
+                            await self.write_event(Event("logos-tail", {"samples": outer.last, "quiet": 2.0}))
                         if outer.stop_after and outer.chunks == outer.stop_after:
                             await self.write_event(Event("logos-stop", {"why": "limit"}))
                     return True
@@ -73,7 +78,7 @@ class Server:
                     assert Transcribe.from_event(event).language == "en"
                 if AudioStop.is_type(event.type):
                     ended = [d for t, d in outer.events if t == "logos-end"]
-                    text = LIGHTS if ended and ended[0].get("why") == "complete" else outer.final
+                    text = LIGHTS if ended and ended[0].get("why") in ("complete", "tv_quiet") else outer.final
                     await self.write_event(Transcript(text=text).event())
                     return False
                 return True
@@ -132,6 +137,57 @@ async def test_a_whole_request_ends_the_listening(hass: HomeAssistant, aioclient
     assert dict(server.events)["logos-end"] == {"why": "complete", "samples": 4800}
     sent = asked(aioclient_mock)
     assert len(sent) == 1 and sent[0][2] == {"text": LIGHTS} and sent[0][3]["Authorization"] == "Bearer t0ken"
+
+
+async def test_a_tv_that_keeps_it_open_is_ended_when_logos_says_so(hass: HomeAssistant, aioclient_mock, socket_enabled) -> None:
+    """0.6.0, the speaker test ``tv_end``: the words were not a whole fixed request, then the audio stayed quiet."""
+    async def reply(method, url, data):
+        return AiohttpClientMockResponse(method, url, json={"complete": isinstance(data, dict) and "tail" in data})
+    aioclient_mock.post(f"{LOGOS}{COMPLETE_PATH}", side_effect=reply)
+    mic = Mic()
+    async with Server(heard=["What does this word mean"], tail_after=60) as server:
+        result = await entity_for(hass, server.port, end=True).async_process_audio_stream(META, mic)
+    assert result.result == stt.SpeechResultState.SUCCESS and result.text == LIGHTS          # the server's words
+    assert mic.given < 90 and mic.left > 400                                                # the rest was never taken
+    assert dict(server.events)["logos-stream"] == {"version": 1, "tail": True}
+    ended = dict(server.events)["logos-end"]
+    assert ended == {"why": "tv_quiet", "samples": 4800}
+    bodies = [c[2] for c in asked(aioclient_mock)]
+    assert bodies == [{"text": "What does this word mean"},
+                      {"text": "What does this word mean", "tail": 2.0, "device": ""}]       # no satellite is listening
+
+
+async def test_when_logos_says_no_to_the_tail_it_listens_on(hass: HomeAssistant, aioclient_mock, socket_enabled) -> None:
+    aioclient_mock.post(f"{LOGOS}{COMPLETE_PATH}", json={"complete": False})
+    mic = Mic(chunks=120)
+    async with Server(heard=["Tell me a joke"], tail_after=60) as server:
+        result = await entity_for(hass, server.port, end=True).async_process_audio_stream(META, mic)
+    assert result.text == "all of it" and mic.left == 0 and "logos-end" not in server.kinds
+    assert len(asked(aioclient_mock)) == 2
+
+
+async def test_a_tail_for_words_never_sent_is_not_asked_about(hass: HomeAssistant, aioclient_mock, socket_enabled) -> None:
+    aioclient_mock.post(f"{LOGOS}{COMPLETE_PATH}", json={"complete": True})
+    mic = Mic(chunks=120)
+    async with Server(heard=[], tail_after=60) as server:
+        server.last = 4800                                       # a pause the server never sent words for
+        await entity_for(hass, server.port, end=True).async_process_audio_stream(META, mic)
+    assert asked(aioclient_mock) == [] and "logos-end" not in server.kinds
+
+
+async def test_the_speaker_that_is_listening_is_named_to_logos(hass: HomeAssistant, aioclient_mock, socket_enabled) -> None:
+    from homeassistant.helpers import device_registry as dr
+    entry = MockConfigEntry(domain="test", data={})
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("test", "1")})
+    er.async_get(hass).async_get_or_create("assist_satellite", "test", "1", device_id=device.id, suggested_object_id="sat")
+    other = er.async_get(hass).async_get_or_create("assist_satellite", "test", "2", suggested_object_id="other")
+    entity = entity_for(hass, 1, end=True)
+    assert entity._device() == ""                                # none listening
+    hass.states.async_set("assist_satellite.sat", "listening")
+    assert entity._device() == device.id
+    hass.states.async_set(other.entity_id, "listening")
+    assert entity._device() == ""                                # two: not guessed
 
 
 async def test_an_unfinished_request_is_heard_to_the_end(hass: HomeAssistant, aioclient_mock, socket_enabled) -> None:
@@ -322,10 +378,12 @@ async def test_with_logos_own_speech_to_text_server(hass: HomeAssistant, aioclie
             await asyncio.sleep(0.004)
             return pcm[(self.given - 1) * 960:self.given * 960]
 
-    async def turn(end_on_logos: bool, end_in_ha: bool):
+    async def turn(end_on_logos: bool, end_in_ha: bool, tv_end: bool = False):
         heard = logos_stt.Heard()
         server = AsyncTcpServer("127.0.0.1", 0)
-        await server.start(logos_stt.make_handler(Ears("", "", "", end=end_on_logos), heard))
+        ears = Ears("", "", "", end=end_on_logos)
+        ears.set_tests({"tv_end": tv_end})
+        await server.start(logos_stt.make_handler(ears, heard))
         port = server._server.sockets[0].getsockname()[1]
         mic = Speaker()
         try:
@@ -340,3 +398,19 @@ async def test_with_logos_own_speech_to_text_server(hass: HomeAssistant, aioclie
     for on_logos, in_ha in ((False, True), (True, False), (False, False)):   # either switch off: as today
         text, sent, row = await turn(on_logos, in_ha)
         assert text == LIGHTS and sent == 11.8 and row["stopped"] == "pause" and row["why"] == "quieter"
+
+
+    # 0.6.0, the speaker test ``tv_end`` in Logos: the words are not a whole fixed request, so the first question says
+    # no; the audio then stays quiet for 2 s and Logos is asked again, with the TV's figure, and says yes.
+    if not hasattr(logos_stt, "TAIL_EVENT"):
+        return
+
+    async def reply(method, url, data):
+        return AiohttpClientMockResponse(method, url, json={"complete": isinstance(data, dict) and "tail" in data})
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(f"{LOGOS}{COMPLETE_PATH}", side_effect=reply)
+    text, sent, row = await turn(False, True, tv_end=True)
+    assert text == LIGHTS and 4.0 <= sent < 5.0 and row["stopped"] == "tv_quiet"          # 11.8 s were coming
+    assert row["listened"] == sent and row["trimmed"] > 1.5
+    text, sent, row = await turn(False, True, tv_end=False)                              # the switch off: as today
+    assert sent == 11.8 and row["stopped"] == "pause"

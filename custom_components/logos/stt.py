@@ -14,6 +14,12 @@ sends:
    "samples"}``), ends the audio and returns the words. The pipeline goes on to the conversation agent, and its
    "speech to text ended" event stops the speaker's microphone.
 5. ``logos-stop`` from the server (Logos's own listening limit, ``STT_LISTEN_MAX_S`` there) ends it the same way.
+6. (0.6.0, the speaker test ``tv_end`` in Logos, off by default.) With a TV on, the server may also say that since a
+   pause everything stayed clearly quieter than the request for 2 s (``logos-tail``: ``{"samples", "quiet"}``). The
+   entity then asks the same route again with the words it was sent for that pause, how long it stayed quiet and which
+   speaker is listening (``{"text", "tail", "device"}``); Logos reads the TV (it never changes it) and says yes or no.
+   Yes ends the turn as in 4 (``logos-end`` with ``"why": "tv_quiet"``). The entity only ever asks: a server or a Logos
+   without this never sends the event, and one that does not know the route's new fields answers as before (no).
 
 Anything else, and everything when the switch is off, is Home Assistant's own Wyoming client over again: all the
 audio is sent until Home Assistant's silence detection ends it, then the words are read. A server that does not
@@ -38,6 +44,7 @@ import aiohttp
 from homeassistant.components import stt
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -126,11 +133,26 @@ class LogosSpeechToText(stt.SpeechToTextEntity):
         host = str(self.entry.options.get(CONF_STT_HOST) or "").strip() or (urlparse(self.entry.data[CONF_URL]).hostname or "")
         return host, int(self.entry.options.get(CONF_STT_PORT) or STT_PORT)
 
-    async def _whole(self, text: str) -> bool:
-        """Logos's yes or no: are these words a whole request it does itself? Anything but a clear yes is a no."""
+    def _device(self) -> str:
+        """The speaker that is listening now: the one Assist satellite in the state ``listening`` (Home Assistant's
+        speech to text is given no device, only its audio). Empty when none or several are: Logos then uses the only
+        speaker the house has, or says no."""
+        listening = [s.entity_id for s in self.hass.states.async_all("assist_satellite") if s.state == "listening"]
+        if len(listening) != 1:
+            return ""
+        found = er.async_get(self.hass).async_get(listening[0])
+        return (found.device_id or "") if found else ""
+
+    async def _whole(self, text: str, tail: float | None = None) -> bool:
+        """Logos's yes or no: are these words a whole request it does itself? Anything but a clear yes is a no.
+        ``tail`` (0.6.0): the server's figure for how long what followed the request stayed clearly quieter; then the
+        question is whether the TV's talk may end the listening (the speaker test ``tv_end`` in Logos)."""
+        body: dict[str, Any] = {"text": text}
+        if tail is not None:
+            body.update(tail=tail, device=self._device())
         try:
             session = async_get_clientsession(self.hass)
-            async with session.post(f"{self.entry.data[CONF_URL]}{COMPLETE_PATH}", json={"text": text},
+            async with session.post(f"{self.entry.data[CONF_URL]}{COMPLETE_PATH}", json=body,
                                     headers={"Authorization": f"Bearer {self.entry.data[CONF_TOKEN]}"},
                                     timeout=aiohttp.ClientTimeout(total=COMPLETE_TIMEOUT_S)) as resp:
                 if resp.status != 200:
@@ -143,7 +165,8 @@ class LogosSpeechToText(stt.SpeechToTextEntity):
     async def _read(self, reader: asyncio.StreamReader, turn: dict[str, Any] | None) -> str | None:
         """Read until the words come; None when the server went away first. With ``turn`` (reading while the audio
         is still being sent): the words so far are asked about, and ``turn["end"]`` is set when the turn should
-        end: ``("complete", samples)`` or ``("limit", 0)``."""
+        end: ``("complete", samples)``, ``("tv_quiet", samples)`` or ``("limit", 0)``."""
+        said: dict[int, str] = {}                           # the words each pause was asked about, for logos-tail
         while True:
             event = await read_event(reader)
             if event is None:
@@ -156,8 +179,13 @@ class LogosSpeechToText(stt.SpeechToTextEntity):
             if kind == "logos-stop":
                 turn["end"] = ("limit", 0)
             elif kind == "logos-heard" and data.get("text") and isinstance(data.get("samples"), int):
+                said[data["samples"]] = str(data["text"])
                 if await self._whole(str(data["text"])) and not turn["sent"]:
                     turn["end"] = ("complete", data["samples"])
+            elif (kind == "logos-tail" and data.get("samples") in said
+                  and isinstance(data.get("quiet"), (int, float)) and not isinstance(data.get("quiet"), bool)):
+                if await self._whole(said[data["samples"]], float(data["quiet"])) and not turn["sent"]:
+                    turn["end"] = ("tv_quiet", data["samples"])
 
     async def async_process_audio_stream(self, metadata: stt.SpeechMetadata,
                                          stream: AsyncIterable[bytes]) -> stt.SpeechResult:
@@ -171,7 +199,7 @@ class LogosSpeechToText(stt.SpeechToTextEntity):
             # ``sent``: all the audio has gone (Home Assistant ended it, or the turn was ended here).
             turn: dict[str, Any] | None = {"end": None, "sent": False} if early else None
             if turn is not None:
-                await write_event(writer, "logos-stream", {"version": 1})
+                await write_event(writer, "logos-stream", {"version": 1, "tail": True})
                 reading = asyncio.ensure_future(self._read(reader, turn))
             await write_event(writer, "audio-start", FORMAT)
             async for chunk in stream:
@@ -183,7 +211,7 @@ class LogosSpeechToText(stt.SpeechToTextEntity):
                 if turn["end"] is not None:
                     why, samples = turn["end"]
                     _LOGGER.debug("Logos ended the listening (%s)", why)
-                    if why == "complete":
+                    if why in ("complete", "tv_quiet"):
                         await write_event(writer, "logos-end", {"why": why, "samples": samples})
             await write_event(writer, "audio-stop")
             if reading is None:
