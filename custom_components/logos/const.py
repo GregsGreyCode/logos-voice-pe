@@ -21,3 +21,7 @@ SERVICE_RING = "speaker_ring"
 ACTION_COLOUR = "logos_ring_colour"
 ACTION_MODEL = "logos_model"
 ACTION_CANNOT = "logos_ring_cannot"
+# Versions (0.6.0): the firmware's ESPHome project (firmware/logos-voice-pe.yaml, esphome.project.name), and the service
+# Logos calls to learn what each speaker runs.
+SERVICE_VERSIONS = "speaker_versions"
+FIRMWARE_PROJECT = "Logos.Voice PE"
