@@ -1,0 +1,59 @@
+name: Pages
+# Publishes the site: docs/ (the web installer page) and firmware/ (the files of one release: its manifest and images).
+# Both the installer and the speakers' update check read the firmware from here, because GitHub's release downloads are
+# redirected to a long signed address and send no CORS header (see README, "Why Pages").
+#   - called by the release workflow with the tag just published;
+#   - on a push to main that changes docs/, with the newest release;
+#   - by hand, with an optional tag.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, or empty for the newest release
+        type: string
+        default: ""
+  push:
+    branches: [main]
+    paths: ["docs/**", ".github/workflows/pages.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assemble the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p _site/firmware
+          cp -r docs/. _site/
+          gh release download ${TAG:+"$TAG"} --repo "$REPO" --dir _site/firmware \
+            --pattern logos-voice-pe.factory.bin --pattern logos-voice-pe.ota.bin \
+            --pattern manifest.json --pattern sha256sums.txt
+          (cd _site/firmware && sha256sum --check sha256sums.txt)
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

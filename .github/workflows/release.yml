@@ -1,0 +1,89 @@
+name: Release firmware
+# When a release is published: build the firmware for it, attach the files to that release, and publish the web
+# installer and the update manifest to GitHub Pages. "Run workflow" (workflow_dispatch) builds the same and only keeps
+# the files as a workflow artifact: it attaches and publishes nothing. Older releases are never rebuilt or changed:
+# only the release that was just published is touched.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-firmware
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version is the integration's, and the tag must say the same
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("custom_components/logos/manifest.json"))["version"])')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::custom_components/logos/manifest.json version '$version' must look like 0.6.0"; exit 1
+          fi
+          if [ "$EVENT" = release ] && [ "$TAG" != "v$version" ]; then
+            echo "::error::The release tag is '$TAG' but custom_components/logos/manifest.json says $version. Change one so the tag is v$version, then publish the release again."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the firmware (the official ESPHome image, pinned in the script)
+        env:
+          LOGOS_VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/build-firmware
+      - name: Checksums and manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: scripts/make-release-files.py --version "$VERSION" --repo "$REPO" --dir firmware/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware
+          path: |
+            firmware/build/logos-voice-pe.factory.bin
+            firmware/build/logos-voice-pe.ota.bin
+            firmware/build/manifest.json
+            firmware/build/sha256sums.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  attach:
+    # Only for a published release; the one job that may write to the repository's releases.
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: firmware
+          path: files
+      - name: Attach the files to this release only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release upload "$TAG" --repo "$REPO" --clobber \
+            files/logos-voice-pe.factory.bin files/logos-voice-pe.ota.bin files/manifest.json files/sha256sums.txt
+
+  pages:
+    # The installer page and the update manifest, from this release (a pre-release is not offered to anyone).
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: attach
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}

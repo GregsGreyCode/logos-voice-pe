@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install the Logos firmware on a Home Assistant Voice PE</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1b; }
+  h1 { font-size: 1.5rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; }
+  .warn { border-left: 4px solid #c47f00; background: #fff6e0; padding: .5rem 1rem; }
+  .install { margin: 1.5rem 0; }
+  code { background: #eee; padding: 0 .25em; border-radius: 3px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #181a1b; color: #e6e6e6; }
+    .warn { background: #3a2f12; }
+    code { background: #2a2d2f; }
+    a { color: #7cb8ff; }
+  }
+</style>
+</head>
+<body>
+<h1>Install the Logos firmware</h1>
+<p>
+  For the Home Assistant Voice Preview Edition, in a household that runs
+  <a href="https://github.com/GregsGreyCode/logos-voice-pe">Logos</a>.
+  This puts the Logos firmware on the speaker over USB. Latest version: <strong id="version">loading</strong>.
+</p>
+
+<h2>Before you start</h2>
+<ul>
+  <li>Logos must be running, with its wake words on, and Home Assistant must have the Logos integration.
+    Set the speaker's assistant to use Logos's wake word engine and the &ldquo;Logos&rdquo; conversation agent.
+    The README has the steps. Without them the speaker only blinks its error light once a minute.</li>
+  <li>Use Chrome or Edge on a computer (not a phone or tablet), and a USB-C <em>data</em> cable.</li>
+  <li>Plug the speaker into the computer. Close anything else using it, such as another installer tab.</li>
+</ul>
+
+<p class="warn">
+  <strong>Do not erase the device.</strong>
+  The installer asks &ldquo;Erase device&rdquo;: leave it <strong>unticked</strong>.
+  The speaker then keeps its Wi-Fi and the key Home Assistant gave it, so it stays the same device with the same entities.
+  A speaker that has never been on your Wi-Fi is given it over Bluetooth afterwards
+  (Home Assistant's app offers it, or use <a href="https://web.esphome.io">web.esphome.io</a>).
+</p>
+
+<div class="install">
+  <esp-web-install-button manifest="firmware/manifest.json">
+    <span slot="unsupported">This browser cannot install over USB. Use Chrome or Edge on a computer.</span>
+    <span slot="not-allowed">The installer only works from an https address.</span>
+  </esp-web-install-button>
+</div>
+
+<h2>What happens next</h2>
+<ul>
+  <li>Choose the speaker's port, then Install. It takes a few minutes. Do not unplug it.</li>
+  <li>When it finishes the speaker restarts. In Home Assistant it shows the same entities, plus an update entity
+    named &ldquo;Logos firmware&rdquo;.</li>
+  <li>From then on new versions arrive in Home Assistant (Settings, then System, then Updates). One tap installs
+    them over Wi-Fi. You do not need this page again.</li>
+</ul>
+
+<h2>Going back to the official firmware</h2>
+<p>
+  Use the official installer at
+  <a href="https://esphome.github.io/home-assistant-voice-pe/">esphome.github.io/home-assistant-voice-pe</a>:
+  Connect, then Install. It keeps the device in Home Assistant. Then set the assistant's wake word back to the
+  device's own (&ldquo;Okay Nabu&rdquo;).
+</p>
+<p>
+  If the speaker ever stops booting, USB installation still works whatever the firmware does. Home Assistant's
+  Voice PE help pages describe recovery mode.
+</p>
+
+<p><small>
+  Files: <a href="firmware/manifest.json">manifest.json</a>, <a href="firmware/sha256sums.txt">sha256sums.txt</a>.
+  The installer is <a href="https://esphome.github.io/esp-web-tools/">ESP Web Tools</a> 10.5.2.
+</small></p>
+
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"
+  integrity="sha384-dJtpioB8K6UOxkehuzawNzjwLqw86zfDAmOtfyjUBzX2XqmuAL6lzGb3m/gxPB1u" crossorigin="anonymous"></script>
+<script>
+  fetch("firmware/manifest.json").then(r => r.json())
+    .then(m => { document.getElementById("version").textContent = m.version; })
+    .catch(() => { document.getElementById("version").textContent = "unknown"; });
+</script>
+</body>
+</html>
