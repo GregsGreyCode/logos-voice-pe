@@ -30,6 +30,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import ring
 from .const import CONF_TOKEN, CONF_URL, DOMAIN, PATH, TIMEOUT_S
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,6 +74,9 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                 "device_id": user_input.device_id or "", "satellite_id": user_input.satellite_id or "",
                 "conversation_id": chat_log.conversation_id, "stream": True}
         speech, keep_listening, streamed = UNREACHABLE, False, False
+        look: dict[str, Any] = {}       # what Logos says about the ring for this request (colour, guest, cannot)
+        speaker = user_input.satellite_id or (ring.satellite(self.hass, user_input.device_id)
+                                              if user_input.device_id else None)
         try:
             session = async_get_clientsession(self.hass)
             async with session.post(f"{url}{PATH}", json=body,
@@ -92,6 +96,8 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                                 line = json.loads(raw)
                             except ValueError:
                                 continue
+                            if isinstance(line, dict):
+                                await self._look(speaker, look, line)
                             if line.get("type") == "speech" and line.get("speech"):
                                 words = str(line["speech"]) + " "
                                 if first:
@@ -112,6 +118,7 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
                     keep_listening = bool(end.get("continue"))
                 else:
                     out = await resp.json()
+                    await self._look(speaker, look, out if isinstance(out, dict) else {})
                     # Logos answered: its words, or none on purpose ("never mind", music paused, words that were not
                     # for it). Silence is an answer, not a failure: only no answer at all says "can't reach Logos".
                     speech = str(out.get("speech") or "")
@@ -119,6 +126,12 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
         except (aiohttp.ClientError, TimeoutError) as err:
             _LOGGER.warning("Logos unreachable: %s", err)
 
+        if look.get("cannot"):
+            # "I cannot do it": a red flash on the speaker and nothing said. An empty answer is not an error for the
+            # pipeline (it skips the speech and ends the run), so the speaker stays quiet and the microphone shut.
+            speech, keep_listening = "", False
+            if speaker:
+                await ring.flash_cannot(self.hass, speaker)
         if not streamed:
             chat_log.async_add_assistant_content_without_tools(
                 conversation.AssistantContent(agent_id=user_input.agent_id, content=speech))
@@ -126,3 +139,11 @@ class LogosAgent(conversation.ConversationEntity, conversation.AbstractConversat
         response.async_set_speech(speech)
         return conversation.ConversationResult(response=response, conversation_id=chat_log.conversation_id,
                                                continue_conversation=keep_listening)
+
+    async def _look(self, speaker: str | None, look: dict[str, Any], data: dict[str, Any]) -> None:
+        """The ring fields of a converse response (or one line of a streamed one): ``ring`` "cannot", ``colour``
+        [r, g, b], ``guest`` true. Set as soon as seen, so the reply is already in the right colour."""
+        if data.get("ring") == "cannot":
+            look["cannot"] = True
+        if speaker and ("colour" in data or "guest" in data):
+            await ring.apply_response(self.hass, speaker, look, data)

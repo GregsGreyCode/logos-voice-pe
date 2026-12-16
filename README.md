@@ -12,7 +12,7 @@ spec doc's Voice tab.
 | `firmware/` | ESPHome config built on the official Voice PE config (pinned), changed only so the wake word is heard in Home Assistant |
 | `scripts/build-firmware` | Builds it with the official ESPHome Docker image (pinned); never touches the device |
 | `scripts/wake-bench.py` | Measures Logos's wake word service over Wyoming (detections, false wakes, latency, CPU) |
-| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers on the speakers |
+| `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers and ring on the speakers |
 | `tests/` | The integration's tests, in a real Home Assistant with the speakers and Logos stubbed (see "Testing the integration") |
 | `wake-words/`, `training/` | Unused: the trained-model plan (microWakeWord on the device) was dropped for "Logos streaming" |
 
@@ -97,6 +97,68 @@ Testing it on the device (after flashing, see below): "Hey Home, set a timer for
 circle shrinking over the minute, as a Home Assistant timer; at the end Logos says "Your 1-minute
 timer is done." and the speaker rings until you say "Stop" or press the button; Home and the phone alert clear.
 "Hey Home, set a timer for 2 minutes", then on Home: +1 min, pause (the ring empties), resume, cancel.
+
+## The LED ring (16 Dec)
+
+The ring shows which agent has been called, how it is going, and when Logos cannot answer. The official looks for
+timers, volume, mute, the button and start-up are unchanged. Firmware 16 Dec and integration 0.5.0.
+
+**Looks**
+
+| When | Look |
+| --- | --- |
+| Waiting after a wake word | The official slow chase, in the agent's colour |
+| Listening | The official chase; its brightness follows the voice (never darker than 35 %) |
+| Thinking | The official fast breath; after 1.5 s a slow calm breath (2.5 s) |
+| Replying | A steady soft glow of the whole ring (about 40 %), shimmering very gently |
+| Waiting for an answer with no wake word (a continued conversation) | The lower half of the ring breathes |
+| Error | Two soft red blinks (about 40 %), then dark |
+| Model off, nothing else to show | The whole ring breathes faintly in red (4 s, peak about 12 %) |
+| "Cannot do it" | One red flash (0.6 s, about 60 %) |
+
+Every period and level is a substitution at the top of `firmware/logos-voice-pe.yaml`.
+
+**Firmware actions** (ESPHome services `esphome.<node name>_<action>`)
+
+- `logos_ring_colour(red, green, blue)`: 0 to 255 each. The colour of the animations, at once, also while one runs.
+  The official effects take their colour from the speaker's own `LED Ring` light, so this sets that light's colour and
+  keeps its on/off state: an idle ring stays dark, and a ring someone turned on changes colour. Like the dial's hue, it
+  is kept in flash, so a restart keeps the last colour. The colour is used at full strength.
+- `logos_model(available)`: false shows the model-off breath whenever the ring would otherwise be idle (the lowest
+  priority: anything else the official `control_leds` shows wins, and timers still show). True ends it. A restart
+  assumes true.
+- `logos_ring_cannot()`: one red flash, shown when the ring is next idle (within 8 s).
+
+**Service `logos.speaker_ring`** (Logos calls it; nothing to set up)
+
+| Field | Type | Example | |
+| --- | --- | --- | --- |
+| `entity_id` | list of speakers | `[assist_satellite.kitchen]` | Optional; leave it out to send only `colours` |
+| `colour` | `[r, g, b]` | `[255, 128, 0]` | Calls `logos_ring_colour` |
+| `model` | bool | `false` | Calls `logos_model(available)` |
+| `cannot` | bool | `true` | Calls `logos_ring_cannot` |
+| `colours` | wake word or agent name to `[r, g, b]` | `{"finn": [255, 128, 0]}` | Replaces the map used at the wake word |
+
+Asked for a response it answers `{"speakers": {entity_id: word}}`, word being `ok`, `no_firmware` (the firmware lacks an
+action asked for; the others are still called), `unavailable` or `not_a_speaker`.
+
+**The colour at the wake word.** Home Assistant has no event for a wake word, but it records the last one heard
+(`assist_pipeline`'s `last_wake_up`). When a speaker starts listening, the integration looks that word up in the map and
+sets the colour; it names matched without case, spaces, `_` or `-`, and without a leading "hey", "ok" or "okay". The
+ring may show the previous colour for a moment (under a second) before it changes. A word not in the map leaves the
+colour as it is, and the converse response sets it.
+
+**The converse response** may carry (any line of a streamed answer; put them before the first words):
+
+- `"colour": [r, g, b]`: the answering agent's colour, set at once.
+- `"guest": true`: the voice was not known. The reply is shown in white; when the speaker is idle again the agent's
+  colour comes back (it is set again at the next wake word in any case).
+- `"ring": "cannot"`: the ring flashes, nothing is spoken (the answer is empty, which Home Assistant's pipeline skips
+  without an error), and the microphone is not reopened. In a streamed answer, words already sent are still spoken.
+
+**Logos must push after Home Assistant starts, and whenever a speaker comes back** (it is told by `POST
+/api/v2/voice/speakers`): `logos.speaker_ring` with `colours` (the whole map), then each speaker's `colour` if it is
+known and `model` if it is false. The integration keeps the map in memory only.
 
 ## The button (3 Dec)
 
@@ -188,6 +250,9 @@ newer (`assist_satellite.start_conversation`).
 
 Since 0.3.0: the service `logos.speaker_timers` and the sync when a speaker comes back (see "Timers" above). The
 Logos user's Home Assistant token (Logos's `~/.config/logos/home-assistant`) calls it; nothing to set up.
+
+Since 0.5.0: the service `logos.speaker_ring`, the colour at the wake word and the `colour`, `guest` and `ring` fields of
+the converse response (see "The LED ring" above).
 
 Install with [HACS](https://hacs.xyz): HACS › ⋮ › Custom repositories, add
 `https://github.com/GregsGreyCode/logos-voice-pe` as an **Integration**, then download "Logos" and restart Home

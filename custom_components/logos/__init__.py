@@ -48,8 +48,9 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
+from . import ring
 from .const import (BUTTON_EVENTS, BUTTON_PATH, BUTTON_TIMEOUT_S, CONF_TOKEN, CONF_URL, DEVICE_ACTION, DOMAIN,
-                    SERVICE_TIMERS, SYNC_DELAY_S, SYNC_PATH, SYNC_TIMEOUT_S)
+                    SERVICE_RING, SERVICE_TIMERS, SYNC_DELAY_S, SYNC_PATH, SYNC_TIMEOUT_S)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,7 +74,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return await speaker_timers(hass, call.data)
         hass.services.async_register(DOMAIN, SERVICE_TIMERS, timers, schema=TIMERS_SCHEMA,
                                      supports_response=SupportsResponse.OPTIONAL)
+    if not hass.services.has_service(DOMAIN, SERVICE_RING):
+        async def speaker_ring(call: ServiceCall) -> ServiceResponse:
+            return await ring.speaker_ring(hass, call.data)
+        hass.services.async_register(DOMAIN, SERVICE_RING, speaker_ring, schema=ring.RING_SCHEMA,
+                                     supports_response=SupportsResponse.OPTIONAL)
     entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _speaker_listener(hass, entry)))
+    entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _ring_listener(hass)))
     entry.async_on_unload(async_at_started(hass, lambda _hass: _schedule_sync(hass, entry, 0)))
     return True
 
@@ -82,18 +89,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok and not [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]:
         hass.services.async_remove(DOMAIN, SERVICE_TIMERS)
+        hass.services.async_remove(DOMAIN, SERVICE_RING)
     cancel = hass.data.pop(f"{DOMAIN}_sync_{entry.entry_id}", None)
     if cancel is not None:
         cancel()
     return ok
 
 
-def _satellite(hass: HomeAssistant, device_id: str) -> str | None:
-    """The voice satellite entity of this device (its assist_satellite), or None."""
-    for ent in er.async_entries_for_device(er.async_get(hass), device_id):
-        if ent.domain == "assist_satellite":
-            return ent.entity_id
-    return None
+_satellite = ring.satellite
 
 
 def _button_listener(hass: HomeAssistant, entry: ConfigEntry):
@@ -150,23 +153,8 @@ async def _send(hass: HomeAssistant, entry: ConfigEntry, device_id: str, kind: s
 # ── Logos timers on the speakers (0.3.0) ─────────────────────────────────────────────────────
 
 def _device_action(hass: HomeAssistant, device_id: str) -> str | None:
-    """This speaker's ``logos_timers`` action as an ESPHome service (``<node name>_logos_timers``), or None when its
-    firmware has none (the official firmware, an older Logos one) or it is not connected (ESPHome registers a
-    device's actions while it is connected)."""
-    device = dr.async_get(hass).async_get(device_id)
-    if device is None:
-        return None
-    for entry_id in device.config_entries:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if entry is None or entry.domain != "esphome":
-            continue
-        info = getattr(getattr(entry, "runtime_data", None), "device_info", None)
-        node = getattr(info, "name", None) or entry.data.get("device_name")
-        if node:
-            service = f"{str(node).replace('-', '_')}_{DEVICE_ACTION}"
-            if hass.services.has_service("esphome", service):
-                return service
-    return None
+    """This speaker's ``logos_timers`` action as an ESPHome service, or None (see ``ring.device_action``)."""
+    return ring.device_action(hass, device_id, DEVICE_ACTION)
 
 
 async def speaker_timers(hass: HomeAssistant, data) -> dict:
@@ -209,6 +197,30 @@ def _speaker_listener(hass: HomeAssistant, entry: ConfigEntry):
         if old is not None and old.state != STATE_UNAVAILABLE:
             return
         _schedule_sync(hass, entry, SYNC_DELAY_S)
+    return changed
+
+
+def _ring_listener(hass: HomeAssistant):
+    """The ring (0.5.0): a speaker that starts listening takes the colour of the wake word just heard (when Logos has
+    pushed one for it); one that is idle again gets the agent's colour back after a guest's reply; one that came back
+    is forgotten (its colour is set again when it is next needed)."""
+    @callback
+    def changed(event: Event) -> None:
+        entity_id = str(event.data.get("entity_id") or "")
+        if not entity_id.startswith("assist_satellite."):
+            return
+        new, old = event.data.get("new_state"), event.data.get("old_state")
+        if new is None or new.state == STATE_UNAVAILABLE:
+            return
+        if old is None or old.state == STATE_UNAVAILABLE:
+            ring.forget_speaker(hass, entity_id)
+            return
+        if new.state == old.state:
+            return
+        if new.state == "listening":
+            hass.async_create_task(ring.wake(hass, entity_id))
+        elif new.state == "idle":
+            hass.async_create_task(ring.idle(hass, entity_id))
     return changed
 
 

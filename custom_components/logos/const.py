@@ -16,3 +16,8 @@ DEVICE_ACTION = "logos_timers"      # the firmware's API action (firmware/logos-
 SYNC_PATH = "/api/v2/voice/speakers"
 SYNC_TIMEOUT_S = 10
 SYNC_DELAY_S = 3                    # after a speaker comes back: its actions are registered by then
+# The LED ring (0.5.0): the firmware's API actions, and the service Logos calls.
+SERVICE_RING = "speaker_ring"
+ACTION_COLOUR = "logos_ring_colour"
+ACTION_MODEL = "logos_model"
+ACTION_CANNOT = "logos_ring_cannot"

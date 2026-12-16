@@ -22,6 +22,10 @@
 #     the shrinking segment) and rings a finished one with the device's own timer ring (its sound, its "Stop" word,
 #     the button, the 15-minute cap). Home Assistant's own timers still work as before.
 #
+#   - The LED ring in the agent's colour (16 Dec): API actions logos_ring_colour, logos_model and logos_ring_cannot (see
+#     "The LED ring" below), softer looks for thinking, replying, a follow-up and errors, and the listening look following
+#     the voice. Every period and level is a substitution just under this comment, so it can be tuned there.
+#
 # Kept as it was: "Okay Nabu" still runs on the device; said while the speaker is streaming it
 # stops the current run (as it stops a reply in the official firmware), and listening starts
 # again. The center button the same: one press stops what is running. To ask a question, say a name, or hold the
@@ -29,6 +33,44 @@
 # Settings › Speaker › The speaker's button).
 #
 # Build: scripts/build-firmware (the official ESPHome image, pinned). It needs no secrets.
+
+substitutions:
+  # ── LED ring: periods (ms) and levels. A level is how bright the light looks (0 to 1), not the raw number written to
+  # the LEDs: the LEDs are gamma corrected (ESPHome's 2.8), and logos_gamma_inverse (1 / 2.8) undoes it. ──────────────
+  logos_gamma_inverse: '0.357'
+  # Model off: a slow faint red breath of the whole ring, only while the ring would otherwise show nothing
+  logos_model_pulse_period_ms: '4000'
+  logos_model_pulse_peak: '0.12'
+  # "Cannot do it": one red flash, faded in and out
+  logos_cannot_ms: '600'
+  logos_cannot_peak: '0.6'
+  logos_cannot_wait_ms: '8000'       # the flash waits at most this long for the run to end and the ring to be idle
+  # Thinking: the official fast breath at first, then a slow calm one
+  logos_thinking_fast_ms: '1500'
+  logos_thinking_slow_period_ms: '2500'
+  logos_thinking_slow_min: '0.15'
+  # Listening: the official chase, its brightness following the voice (dBFS of the microphone, smoothed)
+  logos_listen_floor: '0.35'         # never darker than this share of full
+  logos_listen_db_low: '-55.0'       # at or below this: the floor
+  logos_listen_db_high: '-25.0'      # at or above this: full
+  logos_listen_attack: '0.6'         # how fast it rises (share of the gap per 50 ms)
+  logos_listen_release: '0.12'       # how fast it falls
+  logos_listen_stale_ms: '600'       # no level for this long: full brightness (no dimming without a level)
+  # Replying: a steady glow of the whole ring with a very gentle shimmer
+  logos_reply_level: '0.4'
+  logos_reply_shimmer: '0.05'
+  logos_reply_shimmer_period_ms: '4000'
+  # Follow-up (the microphone reopened with no wake word): the lower half breathes
+  logos_followup_period_ms: '3000'
+  logos_followup_centre: '6'         # the middle LED of the lit half (6 is the one the volume bar starts from)
+  logos_followup_half_width: '3'     # LEDs lit each side of it
+  logos_followup_min: '0.25'
+  logos_followup_max: '0.8'
+  # Error: soft red blinks (the official fast bright pulse is not used; start-up faults keep their own looks)
+  logos_error_level: '0.4'
+  logos_error_blinks: '2'
+  logos_error_blink_ms: '450'        # one blink and its pause
+  logos_error_on_ms: '250'           # the lit part of it
 
 packages:
   # As the official factory build does: while the speaker is being given its Wi-Fi over Bluetooth the assistant waits
@@ -119,6 +161,44 @@ globals:
     restore_value: no
     initial_value: 'false'
 
+  # The LED ring (below)
+  - id: logos_model_off              # Logos's model computer cannot answer
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_cannot_pending         # a "cannot do it" flash is waiting for the ring to be idle
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_cannot_stamp           # millis() when it was asked for
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: logos_cannot_start           # millis() when it started to show (0: not yet)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: logos_woke                   # this run began with a wake word heard (false: a continued conversation)
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_think_slow             # thinking has gone on long enough for the slow breath
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: logos_err_start              # millis() when the error blinks began (0: not yet)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: logos_mic_target             # the microphone's level, 0 to 1
+    type: float
+    restore_value: no
+    initial_value: '1.0'
+  - id: logos_mic_stamp              # millis() of the last level (0: none yet)
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
 script:
   - id: logos_listen
     mode: restart
@@ -177,11 +257,134 @@ script:
             id(first_active_timer) = best;
           }
 
+  # ── The LED ring (16 Dec): the official control_leds picks what to show by phase, in one fixed order, and each phase's
+  # script lights one effect. These six scripts are replaced (!remove, then one of the same id, as for the timers above)
+  # to light Logos's effects; the effects themselves are added to the official light (below), the official ones stay.
+  # Nothing else of control_leds changes, so timers, volume, mute, the button, start-up and faults keep their looks and
+  # their order, and the idle script, which comes last in that order, is where "model off" lives: the lowest priority.
+  - id: !remove control_leds_voice_assistant_idle_phase
+  - id: !remove control_leds_voice_assistant_waiting_for_command_phase
+  - id: !remove control_leds_voice_assistant_listening_for_command_phase
+  - id: !remove control_leds_voice_assistant_thinking_phase
+  - id: !remove control_leds_voice_assistant_replying_phase
+  - id: !remove control_leds_voice_assistant_error_phase
+  # Idle: a "cannot do it" flash waiting to be shown, else the faint red breath when the model is off (and the user's own
+  # ring is off), else what the official one does (nothing, or the ring the user turned on).
+  - id: control_leds_voice_assistant_idle_phase
+    then:
+      - lambda: id(logos_err_start) = 0;
+      - if:
+          condition:
+            lambda: return id(logos_cannot_pending) && (millis() - id(logos_cannot_stamp)) < ${logos_cannot_wait_ms};
+          then:
+            - if:
+                condition:
+                  lambda: return id(logos_cannot_start) == 0;
+                then:
+                  - lambda: id(logos_cannot_start) = std::max<uint32_t>(millis(), 1u);
+                  - script.execute: logos_cannot_end
+            - light.turn_on:
+                brightness: 100%
+                id: voice_assistant_leds
+                effect: "Logos Cannot"
+          else:
+            - if:
+                condition:
+                  lambda: return id(logos_model_off) && !id(led_ring).current_values.is_on();
+                then:
+                  - light.turn_on:
+                      brightness: 100%
+                      id: voice_assistant_leds
+                      effect: "Logos Model Off"
+                else:
+                  - light.turn_off: voice_assistant_leds
+                  - if:
+                      condition:
+                        light.is_on: led_ring
+                      then:
+                        light.turn_on: led_ring
+  # The flash is over after logos_cannot_ms: forgotten, and the ring drawn again.
+  - id: logos_cannot_end
+    mode: single
+    then:
+      - delay: ${logos_cannot_ms}ms
+      - lambda: |-
+          id(logos_cannot_pending) = false;
+          id(logos_cannot_start) = 0;
+      - script.execute: control_leds
+  # Waiting for the words: the official slow chase after a wake word; a continued conversation (no wake word began this
+  # run) shows the lower half breathing. Wrongly told apart, the worst is the other look, for the moment before speech.
+  - id: control_leds_voice_assistant_waiting_for_command_phase
+    then:
+      - if:
+          condition:
+            lambda: return id(logos_woke);
+          then:
+            - light.turn_on:
+                brightness: !lambda return max( id(led_ring).current_values.get_brightness() , 0.2f );
+                id: voice_assistant_leds
+                effect: "Waiting for Command"
+          else:
+            - light.turn_on:
+                brightness: 100%
+                id: voice_assistant_leds
+                effect: "Logos Follow-up"
+  - id: control_leds_voice_assistant_listening_for_command_phase
+    then:
+      - light.turn_on:
+          brightness: 100%
+          id: voice_assistant_leds
+          effect: "Logos Listening"
+  # Thinking: the official fast breath, and after logos_thinking_fast_ms of it a slow calm one ("this takes a moment").
+  - id: control_leds_voice_assistant_thinking_phase
+    then:
+      - if:
+          condition:
+            lambda: return id(logos_think_slow);
+          then:
+            - light.turn_on:
+                brightness: 100%
+                id: voice_assistant_leds
+                effect: "Logos Thinking Slow"
+          else:
+            - light.turn_on:
+                brightness: !lambda return max( id(led_ring).current_values.get_brightness() , 0.2f );
+                id: voice_assistant_leds
+                effect: "Thinking"
+            - script.execute: logos_thinking_ease
+  - id: logos_thinking_ease
+    mode: single
+    then:
+      - delay: ${logos_thinking_fast_ms}ms
+      - if:
+          condition:
+            lambda: return id(voice_assistant_phase) == ${voice_assist_thinking_phase_id};
+          then:
+            - lambda: id(logos_think_slow) = true;
+            - script.execute: control_leds
+  - id: control_leds_voice_assistant_replying_phase
+    then:
+      - light.turn_on:
+          brightness: 100%
+          id: voice_assistant_leds
+          effect: "Logos Replying"
+  - id: control_leds_voice_assistant_error_phase
+    then:
+      - light.turn_on:
+          brightness: 100%
+          id: voice_assistant_leds
+          effect: "Logos Error"
+
 voice_assistant:
   use_wake_word: true
   on_client_connected:
     - script.execute: logos_listen
   on_start:
+    # The LED ring: a new run starts with nothing heard yet (no wake word, thinking not slow, no error blinks).
+    - lambda: |-
+        id(logos_woke) = false;
+        id(logos_think_slow) = false;
+        id(logos_err_start) = 0;
     # The official on_start ducks the music at the start of every run; a run that only waits for a
     # name must not, or the music would stay 20 dB down all day.
     - if:
@@ -194,7 +397,9 @@ voice_assistant:
               duration: 0.0s
   on_wake_word_detected:
     # Home Assistant heard a name: what the official firmware does on an on-device detection.
-    - lambda: id(logos_waiting_wake) = false;
+    - lambda: |-
+        id(logos_waiting_wake) = false;
+        id(logos_woke) = true;       // a wake word began this run (not a continued conversation)
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
         decibel_reduction: 20
@@ -221,9 +426,14 @@ voice_assistant:
           - script.execute: logos_listen
         else:
           - lambda: id(logos_retry_ms) = 1000;     # any other error: a second before trying again (on_end follows)
+  on_listening:
+    # After the official one (STT started: the microphone is open for the words). Thinking begins again from the fast breath.
+    - lambda: id(logos_think_slow) = false;
   on_end:
     # Runs after the official on_end, which waits until the run is over (LEDs back to idle).
-    - lambda: id(logos_waiting_wake) = false;
+    - lambda: |-
+        id(logos_waiting_wake) = false;
+        id(logos_think_slow) = false;
     - script.execute: logos_listen
 
 switch:
@@ -354,6 +564,193 @@ api:
                     - lambda: id(logos_ringing) = false;
                     - switch.turn_off: timer_ringing
         - script.execute: control_leds
+
+    # ── The LED ring (16 Dec) ──
+    # logos_ring_colour(red, green, blue), 0 to 255 each: the colour of the ring's animations (waiting, listening, thinking,
+    # replying, follow-up), at once, also while one is running. The official effects all take their colour from the
+    # user-facing light `led_ring`, so this sets that light's colour and keeps its on/off state: an idle ring stays dark
+    # (nothing is written to the LEDs while it is off), a ring the user turned on changes colour. This is also what the
+    # dial's hue does in the official firmware, so it is kept in flash like that: after a restart the speaker has the last
+    # colour it was given (Logos sets it again at the next wake word). The colour is used at full strength, as the dial's hue is.
+    - action: logos_ring_colour
+      variables:
+        red: int
+        green: int
+        blue: int
+      then:
+        - lambda: |-
+            int r = std::max<int>(0, std::min<int>(255, red));
+            int g = std::max<int>(0, std::min<int>(255, green));
+            int b = std::max<int>(0, std::min<int>(255, blue));
+            if (r + g + b == 0) {
+              ESP_LOGW("logos", "logos_ring_colour: black is not a colour; ignored");
+              return;
+            }
+            auto call = id(led_ring).make_call();
+            call.set_rgb(r / 255.0f, g / 255.0f, b / 255.0f);
+            call.set_state(id(led_ring).current_values.is_on());
+            call.perform();
+    # logos_model(available): false while Logos's model computer cannot answer: the idle ring then breathes faintly in
+    # red (effect "Logos Model Off", lowest priority). True: idle is dark again. A restart assumes true.
+    - action: logos_model
+      variables:
+        available: bool
+      then:
+        - lambda: id(logos_model_off) = !available;
+        - script.execute: control_leds
+    # logos_ring_cannot(): one red flash ("cannot do it"), shown when the ring is next idle (at most
+    # logos_cannot_wait_ms from now), then back to whatever idle shows.
+    - action: logos_ring_cannot
+      then:
+        - lambda: |-
+            id(logos_cannot_pending) = true;
+            id(logos_cannot_stamp) = millis();
+            id(logos_cannot_start) = 0;
+        - script.execute: control_leds
+
+# ── The LED ring: Logos's effects (16 Dec) ──────────────────────────────────────────────────────
+# Added to the official `voice_assistant_leds` light (!extend: its effects list gets these after the official ones). They
+# are lit by the scripts above. Colour: the user-facing `led_ring` light's, as every official effect does (see
+# logos_ring_colour). `out(x)` turns a look-level (0 to 1) into the raw value to write, so the light looks x bright.
+light:
+  - id: !extend voice_assistant_leds
+    effects:
+      # Model off: the whole ring breathes in red, slowly and faintly, from dark to the peak and back.
+      - addressable_lambda:
+          name: "Logos Model Off"
+          update_interval: 50ms
+          lambda: |-
+            auto out = [](float x) { return (uint8_t) roundf(255.0f * powf(std::max(0.0f, std::min(1.0f, x)), ${logos_gamma_inverse})); };
+            const uint32_t period = ${logos_model_pulse_period_ms};
+            float phase = (float) (millis() % period) / (float) period;
+            float level = 0.5f * (1.0f - cosf(6.2831853f * phase));
+            Color red(out(${logos_model_pulse_peak} * level), 0, 0);
+            for (uint8_t i = 0; i < 12; i++) it[i] = red;
+      # "Cannot do it": one red flash, faded in and out (a half sine), then dark until the idle script redraws.
+      - addressable_lambda:
+          name: "Logos Cannot"
+          update_interval: 20ms
+          lambda: |-
+            auto out = [](float x) { return (uint8_t) roundf(255.0f * powf(std::max(0.0f, std::min(1.0f, x)), ${logos_gamma_inverse})); };
+            uint32_t elapsed = millis() - id(logos_cannot_start);
+            float level = elapsed < ${logos_cannot_ms} ? sinf(3.14159265f * (float) elapsed / (float) ${logos_cannot_ms}) : 0.0f;
+            Color red(out(${logos_cannot_peak} * level), 0, 0);
+            for (uint8_t i = 0; i < 12; i++) it[i] = red;
+      # Listening: the official chase, its brightness following the microphone's level (sound_level, below).
+      - addressable_lambda:
+          name: "Logos Listening"
+          update_interval: 50ms
+          lambda: |-
+            static float smooth = 1.0f;
+            auto lc = id(led_ring).current_values;
+            Color color(lc.get_red() * 255, lc.get_green() * 255, lc.get_blue() * 255);
+            bool fresh = id(logos_mic_stamp) != 0 && (millis() - id(logos_mic_stamp)) < ${logos_listen_stale_ms};
+            float target = fresh ? id(logos_mic_target) : 1.0f;
+            if (initial_run) smooth = target;
+            smooth += (target > smooth ? ${logos_listen_attack} : ${logos_listen_release}) * (target - smooth);
+            float level = ${logos_listen_floor} + (1.0f - ${logos_listen_floor}) * smooth;
+            Color lit = color * (uint8_t) (255.0f * level);
+            uint8_t idx = id(global_led_animation_index);
+            for (uint8_t i = 0; i < 12; i++) {
+              if (i == idx % 12) {
+                it[i] = lit;
+              } else if (i == (idx + 11) % 12) {
+                it[i] = lit * 192;
+              } else if (i == (idx + 10) % 12) {
+                it[i] = lit * 128;
+              } else if (i == (idx + 6) % 12) {
+                it[i] = lit;
+              } else if (i == (idx + 5) % 12) {
+                it[i] = lit * 192;
+              } else if (i == (idx + 4) % 12) {
+                it[i] = lit * 128;
+              } else {
+                it[i] = Color::BLACK;
+              }
+            }
+            id(global_led_animation_index) = (idx + 1) % 12;
+      # Thinking, slow: the two opposite LEDs of the official one, breathing from bright (where the fast one left off) down to a
+      # dim level and up, over the period.
+      - addressable_lambda:
+          name: "Logos Thinking Slow"
+          update_interval: 30ms
+          lambda: |-
+            auto lc = id(led_ring).current_values;
+            Color color(lc.get_red() * 255, lc.get_green() * 255, lc.get_blue() * 255);
+            const uint32_t period = ${logos_thinking_slow_period_ms};
+            float phase = (float) (millis() % period) / (float) period;
+            float level = ${logos_thinking_slow_min} + (1.0f - ${logos_thinking_slow_min}) * 0.5f * (1.0f + cosf(6.2831853f * phase));
+            Color lit = color * (uint8_t) (255.0f * level);
+            uint8_t idx = id(global_led_animation_index);
+            for (uint8_t i = 0; i < 12; i++) {
+              it[i] = (i == idx % 12 || i == (idx + 6) % 12) ? lit : Color::BLACK;
+            }
+      # Replying: a steady glow of the whole ring, shimmering very gently.
+      - addressable_lambda:
+          name: "Logos Replying"
+          update_interval: 50ms
+          lambda: |-
+            auto out = [](float x) { return (uint8_t) roundf(255.0f * powf(std::max(0.0f, std::min(1.0f, x)), ${logos_gamma_inverse})); };
+            auto lc = id(led_ring).current_values;
+            Color color(lc.get_red() * 255, lc.get_green() * 255, lc.get_blue() * 255);
+            const uint32_t period = ${logos_reply_shimmer_period_ms};
+            float phase = (float) (millis() % period) / (float) period;
+            float level = ${logos_reply_level} + ${logos_reply_shimmer} * sinf(6.2831853f * phase);
+            Color lit = color * out(level);
+            for (uint8_t i = 0; i < 12; i++) it[i] = lit;
+      # Follow-up: the lower half of the ring lit, breathing, while the microphone is open for an answer.
+      - addressable_lambda:
+          name: "Logos Follow-up"
+          update_interval: 50ms
+          lambda: |-
+            auto out = [](float x) { return (uint8_t) roundf(255.0f * powf(std::max(0.0f, std::min(1.0f, x)), ${logos_gamma_inverse})); };
+            auto lc = id(led_ring).current_values;
+            Color color(lc.get_red() * 255, lc.get_green() * 255, lc.get_blue() * 255);
+            const uint32_t period = ${logos_followup_period_ms};
+            float phase = (float) (millis() % period) / (float) period;
+            float level = ${logos_followup_min} + (${logos_followup_max} - ${logos_followup_min}) * 0.5f * (1.0f - cosf(6.2831853f * phase));
+            const int half = ${logos_followup_half_width};
+            for (int i = 0; i < 12; i++) {
+              int d = abs(i - ${logos_followup_centre});
+              d = std::min(d, 12 - d);
+              // full in the middle, thinning to the ends of the half
+              it[i] = d <= half ? color * out(level * (1.0f - 0.6f * (float) d / (float) (half + 1))) : Color::BLACK;
+            }
+      # Error: soft red blinks (logos_error_blinks of them), then dark. Real faults at start-up keep the official looks.
+      - addressable_lambda:
+          name: "Logos Error"
+          update_interval: 20ms
+          lambda: |-
+            auto out = [](float x) { return (uint8_t) roundf(255.0f * powf(std::max(0.0f, std::min(1.0f, x)), ${logos_gamma_inverse})); };
+            if (id(logos_err_start) == 0) id(logos_err_start) = std::max<uint32_t>(millis(), 1u);
+            uint32_t elapsed = millis() - id(logos_err_start);
+            uint32_t blink = elapsed / ${logos_error_blink_ms};
+            uint32_t into = elapsed % ${logos_error_blink_ms};
+            float level = (blink < ${logos_error_blinks} && into < ${logos_error_on_ms})
+                              ? ${logos_error_level} * sinf(3.14159265f * (float) into / (float) ${logos_error_on_ms}) : 0.0f;
+            Color red(out(level), 0, 0);
+            for (uint8_t i = 0; i < 12; i++) it[i] = red;
+
+# The microphone's level, for the listening look. Passive: it only listens in on the stream the speaker already runs, it
+# never starts or stops the microphone. The same channel and gain the speech to text gets from the official config.
+sensor:
+  - platform: sound_level
+    microphone:
+      microphone: i2s_mics
+      channels: 1
+      gain_factor: 16
+    passive: true
+    measurement_duration: 100ms
+    rms:
+      id: logos_mic_rms
+      internal: true
+      on_value:
+        - lambda: |-
+            if (!std::isnan(x)) {
+              float t = (x - ${logos_listen_db_low}) / (${logos_listen_db_high} - ${logos_listen_db_low});
+              id(logos_mic_target) = std::max(0.0f, std::min(1.0f, t));
+              id(logos_mic_stamp) = std::max<uint32_t>(millis(), 1u);
+            }
 
 # Home Assistant's timers tick the LED ring once a second (on_timer_tick); Logos's timer is counted down here.
 interval:

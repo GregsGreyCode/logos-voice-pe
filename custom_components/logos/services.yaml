@@ -45,3 +45,43 @@ speaker_timers:
       default: false
       selector:
         boolean:
+
+# Logos calls this itself (see the README's "LED ring"); described here so Home Assistant can show it.
+speaker_ring:
+  name: Speaker ring
+  description: >-
+    Sets the speakers' LED ring colour, tells them whether Logos's model is available, flashes "cannot do it", and
+    keeps the map of wake words to colours. Logos calls this; asked for a response, it answers speaker by speaker
+    (ok, no_firmware, unavailable, not_a_speaker).
+  fields:
+    entity_id:
+      name: Speakers
+      description: The speakers (assist satellites) to tell. May be empty when only the colour map is sent.
+      default: []
+      selector:
+        entity:
+          domain: assist_satellite
+          multiple: true
+    colour:
+      name: Colour
+      description: The colour of the ring's animations, [red, green, blue], each 0 to 255 (not all 0).
+      selector:
+        object:
+    model:
+      name: Model available
+      description: False while Logos's model computer cannot answer (the idle ring breathes faintly in red), true again after.
+      selector:
+        boolean:
+    cannot:
+      name: Cannot do it
+      description: One red flash on the ring.
+      default: false
+      selector:
+        boolean:
+    colours:
+      name: Colours by wake word
+      description: >-
+        Wake word or agent name to [red, green, blue]. Replaces the map the speakers use at the wake word, to set the
+        ring's colour before any answer. Kept in memory; send it again after Home Assistant restarts.
+      selector:
+        object:
