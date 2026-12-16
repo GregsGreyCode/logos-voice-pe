@@ -6,7 +6,8 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "conversation"
+    "conversation",
+    "stt"
   ],
   "documentation": "https://github.com/GregsGreyCode/logos-voice-pe",
   "integration_type": "service",
