@@ -328,6 +328,21 @@ asks) › open "Logos" › Install, and confirm the version. Restart Home Assist
 connect a GitHub account (a sign-in on a device code); that connection is also what lets Home Assistant check it for
 new versions. The repository keeps its `hacs.json`, which the Marketplace needs.
 
+Step by step:
+
+1. Settings › Marketplace.
+2. Upper right: **Add from link**.
+3. GitHub link: `GregsGreyCode/logos-voice-pe`, then **Add**. If it asks for a type, choose integration and press Add again.
+4. The first time, connect a GitHub account when it asks: Continue, open the link, enter the code, approve. It does
+   not ask for access to private repositories.
+5. Open **Logos** in the list › **Install**. The first install shows a reminder that it is not reviewed by the Home
+   Assistant project; press Install again.
+6. Restart Home Assistant when it says so (Settings › System › Repairs offers the restart).
+
+If the integration was copied into `custom_components/logos` by hand before (tried on Home Assistant 2026.12.2, from
+0.4.1 to 0.5.0): install it the same way. The Marketplace writes over the copied files, and the Logos entry in Devices
+& services keeps its address and token. Remove nothing by hand.
+
 **Home Assistant older than 2026.11.** Install with [HACS](https://hacs.xyz): HACS › ⋮ › Custom repositories, add
 `https://github.com/GregsGreyCode/logos-voice-pe` as an **Integration**, then download "Logos" and restart Home
 Assistant. Or in one step:
