@@ -31,6 +31,8 @@ timers again.
 
 Speech to text (0.5.0, stt.py): Logos's own speech to text as an entity of this integration, which lets Logos end
 the listening as soon as it has heard a whole request it does itself. Off until switched on in Configure.
+Versions (0.6.0): the service ``logos.speaker_versions`` tells Logos each speaker's firmware (project, version), whether it is
+the Logos firmware, the integration's own version and whether a firmware update is on offer (see ``versions.py``).
 """
 from __future__ import annotations
 
@@ -51,9 +53,9 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
-from . import ring
+from . import ring, versions
 from .const import (BUTTON_EVENTS, BUTTON_PATH, BUTTON_TIMEOUT_S, CONF_TOKEN, CONF_URL, DEVICE_ACTION, DOMAIN,
-                    SERVICE_RING, SERVICE_TIMERS, SYNC_DELAY_S, SYNC_PATH, SYNC_TIMEOUT_S)
+                    SERVICE_RING, SERVICE_TIMERS, SERVICE_VERSIONS, SYNC_DELAY_S, SYNC_PATH, SYNC_TIMEOUT_S)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +85,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return await ring.speaker_ring(hass, call.data)
         hass.services.async_register(DOMAIN, SERVICE_RING, speaker_ring, schema=ring.RING_SCHEMA,
                                      supports_response=SupportsResponse.OPTIONAL)
+    if not hass.services.has_service(DOMAIN, SERVICE_VERSIONS):
+        async def speaker_versions(call: ServiceCall) -> ServiceResponse:
+            return await versions.speaker_versions(hass, call.data)
+        hass.services.async_register(DOMAIN, SERVICE_VERSIONS, speaker_versions, schema=versions.VERSIONS_SCHEMA,
+                                     supports_response=SupportsResponse.OPTIONAL)
     entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _speaker_listener(hass, entry)))
     entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _ring_listener(hass)))
     entry.async_on_unload(async_at_started(hass, lambda _hass: _schedule_sync(hass, entry, 0)))
@@ -99,6 +106,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if ok and not [e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]:
         hass.services.async_remove(DOMAIN, SERVICE_TIMERS)
         hass.services.async_remove(DOMAIN, SERVICE_RING)
+        hass.services.async_remove(DOMAIN, SERVICE_VERSIONS)
     cancel = hass.data.pop(f"{DOMAIN}_sync_{entry.entry_id}", None)
     if cancel is not None:
         cancel()

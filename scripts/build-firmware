@@ -5,6 +5,9 @@
 #
 #   scripts/build-firmware            build
 #   scripts/build-firmware config     only check the config and print it merged with the official one
+#
+# LOGOS_VERSION=0.6.0 scripts/build-firmware   sets the firmware's version (the release workflow does this from the
+#                                              release tag); without it the build says "dev".
 set -euo pipefail
 
 # ESPHome 2026.11.0; the official Voice PE 26.11.0 release was built with 2026.11.0b4.
@@ -16,9 +19,13 @@ fw="$here/firmware"
 mkdir -p "$fw/.esphome" "$fw/build"
 
 command="${1:-compile}"
+version_args=()
+if [ -n "${LOGOS_VERSION:-}" ]; then
+  version_args=(-s logos_version "$LOGOS_VERSION")
+fi
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/config/.esphome/home \
   -e PLATFORMIO_CORE_DIR=/config/.esphome/platformio -e ESPHOME_IS_HA_ADDON= \
-  -v "$fw:/config" -w /config "$IMAGE" "$command" "$CONFIG"
+  -v "$fw:/config" -w /config "$IMAGE" "${version_args[@]}" "$command" "$CONFIG"
 
 if [ "$command" = compile ]; then
   out="$fw/.esphome/build/home-assistant-voice/build"

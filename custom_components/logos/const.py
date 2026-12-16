@@ -32,3 +32,7 @@ COMPLETE_PATH = "/api/v2/voice/complete"
 COMPLETE_TIMEOUT_S = 2              # the yes or no; no answer in time is a no
 STT_CONNECT_TIMEOUT_S = 5
 STT_TRANSCRIPT_TIMEOUT_S = 30       # the words, after the audio ended
+# Versions (0.6.0): the firmware's ESPHome project (firmware/logos-voice-pe.yaml, esphome.project.name), and the service
+# Logos calls to learn what each speaker runs.
+SERVICE_VERSIONS = "speaker_versions"
+FIRMWARE_PROJECT = "Logos.Voice PE"

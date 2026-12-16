@@ -85,3 +85,20 @@ speaker_ring:
         ring's colour before any answer. Kept in memory; send it again after Home Assistant restarts.
       selector:
         object:
+
+# Logos calls this itself; described here so Home Assistant can show it.
+speaker_versions:
+  name: Speaker versions
+  description: >-
+    Tells the firmware each speaker runs (project and version), whether it is the Logos firmware, this integration's
+    version and whether a firmware update is on offer. Logos calls this; it answers {"integration": version,
+    "speakers": {entity_id: {...}}}.
+  fields:
+    entity_id:
+      name: Speakers
+      description: The speakers (assist satellites) to report.
+      required: true
+      selector:
+        entity:
+          domain: assist_satellite
+          multiple: true

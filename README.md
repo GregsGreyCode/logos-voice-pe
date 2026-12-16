@@ -11,6 +11,9 @@ spec doc's Voice tab.
 | --- | --- |
 | `firmware/` | ESPHome config built on the official Voice PE config (pinned), changed only so the wake word is heard in Home Assistant |
 | `scripts/build-firmware` | Builds it with the official ESPHome Docker image (pinned); never touches the device |
+| `scripts/make-release-files.py` | Makes a release's `sha256sums.txt` and `manifest.json` (the update and installer manifest) |
+| `docs/` | The web installer page (GitHub Pages) |
+| `.github/workflows/` | `release.yml` builds and attaches the firmware to a published release; `pages.yml` publishes the site |
 | `scripts/wake-bench.py` | Measures Logos's wake word service over Wyoming (detections, false wakes, latency, CPU) |
 | `custom_components/logos` | The Home Assistant integration: Logos as a conversation agent, the button, Logos's timers and ring on the speakers, and (off until switched on) Logos's speech to text as an entity so Logos can end the listening |
 | `tests/` | The integration's tests, in a real Home Assistant with the speakers and Logos stubbed (see "Testing the integration") |
@@ -179,10 +182,94 @@ in that agent's voice and listens, no wake word needed; Logos gives the words to
 double press, `assist_satellite.announce` of what was done. So Hold and Double press need only the
 integration; the Stop event needs this firmware.
 
-## Building
+## Install and update (no build machine needed)
+
+**First install, over USB.** Open https://gregsgreycode.github.io/logos-voice-pe/ in Chrome or Edge on a computer,
+plug the speaker in with a USB-C data cable, and press Install. Leave "Erase device" **unticked**: the speaker then keeps
+its Wi-Fi and the key Home Assistant gave it, so it stays the same device with the same entities.
+
+Before you do: Logos must be deployed with its wake words on, Home Assistant must have the Logos integration (below),
+and the speaker's assistant must use Logos's wake word engine and the "Logos" conversation agent. Otherwise the speaker
+only blinks its error light once a minute.
+
+**Updates, one tap.** From the first version that has an update source (0.6.0), the speaker has an update entity named
+"Logos firmware". Home Assistant shows it in Settings, System, Updates, and offers each new release there. Press Update
+and the speaker installs it over Wi-Fi, then restarts. Nothing else to do. The speaker reads only Logos's manifest, so it
+is never offered the official firmware. To not be offered a version, press Skip on it. To turn the offers off for good,
+disable the "Logos firmware" entity in Home Assistant (Settings, Devices, the speaker); the speaker then still works
+and can be updated by hand. Nothing installs by itself: Home Assistant only installs when you press Update, and
+Logos does not turn on automatic updates.
+
+**What needs one manual flash.** A speaker on firmware 0.5.0 or older has no Logos update source, and Home Assistant
+cannot offer it anything. Flash it once more, by the USB page above or by the Wi-Fi upload command below, to reach the
+first version that can update itself. After that, updates come through Home Assistant.
+
+**Over Wi-Fi by hand** (for a speaker that is already on Logos firmware and for the one-off jump from 0.5.0), using the
+`logos-voice-pe.ota.bin` attached to the release, the device's address and the API key Home Assistant gave it (the CLI
+asks for it without echo):
+
+```
+docker run --rm -it --network host -v "$PWD:/config" -w /config \
+  ghcr.io/esphome/esphome@sha256:6351ae811202064bb3eb49dde982609b47acd523103a66d7b9c5c1431beea055 \
+  upload --file /config/logos-voice-pe.ota.bin --device <speaker address> --prompt-ota-key
+```
+
+Check the download against `sha256sums.txt` from the same release (`sha256sum -c sha256sums.txt`).
+
+**Why Pages.** The update manifest and the images are served from GitHub Pages, not from the release downloads. A
+release download is redirected twice, the last time to a signed address about a thousand characters long, and sends no
+CORS header. The speaker's HTTP client reads headers into a 512-byte buffer, so that redirect is a risk on the device,
+and the browser installer needs CORS. Pages has neither problem: plain files, one address, `Access-Control-Allow-Origin: *`.
+The release also carries the same files, so a household can download them by hand.
+
+What the speaker reads: `https://gregsgreycode.github.io/logos-voice-pe/firmware/manifest.json`. It names the version
+and the over-the-air file (path relative to the manifest) and its MD5, which the speaker checks while it downloads.
+ESP Web Tools reads the same file for the USB install.
+
+## What the official package defines for updates
+
+Checked against the pinned Voice PE 26.11.0 and the merged config (`scripts/build-firmware config`). The file this repo
+packages, `home-assistant-voice.yaml`, defines no `http_request`, no `ota: http_request`, no `update` and no
+`esphome.project`. All of those are in the separate `home-assistant-voice.factory.yaml`, which this repo does not use. So
+a speaker on firmware up to 0.5.0 was never offered an official update (it had no update entity at all), and the Logos
+firmware does not inherit the official manifest. From 0.6.0 it defines its own project (`Logos.Voice PE`), its own
+`http_request`, and its own `update` entity pointing at the Logos manifest. The official "Beta firmware" switch is not
+taken either.
+
+In Home Assistant the device now shows manufacturer "Logos", model "Voice PE" and the firmware version.
+
+## Releasing (for the owner)
+
+One release number covers the firmware and the integration. It lives in `custom_components/logos/manifest.json`
+(`version`). The release tag must be that number with a `v` in front: version `0.6.1` is tag `v0.6.1`. The workflow
+refuses to build if they differ, so a mistake cannot ship.
+
+1. Make the changes on `main` and let CI pass.
+2. Change `version` in `custom_components/logos/manifest.json` to the new number (three parts, such as `0.6.1`). Commit
+   and push to `main`.
+3. On GitHub, Releases, Draft a new release. Create the tag `v0.6.1` on `main`, write the notes, and Publish.
+   (Do not tick "pre-release" if speakers should be offered it: a pre-release is built and attached but not published
+   to Pages, so nobody is offered it.)
+4. The "Release firmware" workflow builds the firmware (about 20 minutes), attaches `logos-voice-pe.factory.bin`,
+   `logos-voice-pe.ota.bin`, `manifest.json` and `sha256sums.txt` to that release, and publishes the installer page and
+   the manifest to Pages. Older releases are never rebuilt or changed.
+5. Check: the release has the four files; https://gregsgreycode.github.io/logos-voice-pe/ shows the new version; a speaker
+   shows the update within 6 hours (or press "Check for updates" on the entity).
+
+A dry run: Actions, "Release firmware", Run workflow. It builds and keeps the files as a workflow artifact, and
+attaches and publishes nothing.
+
+One-off setup in the repository settings: Settings, Pages, Source: **GitHub Actions**. Settings, Environments: the
+`github-pages` environment appears once Pages is on; leave its branch rule allowing `main` and release tags (or no rule).
+Settings, Actions, General, Workflow permissions: the default (read) is fine; the workflow asks for write only in the job
+that attaches the files. Nothing else, and no secrets.
+
+## Building (for developers)
 
 ```
 scripts/build-firmware                                    # about 15 minutes the first time; needs no secrets
+LOGOS_VERSION=0.6.0 scripts/build-firmware                # the same, saying it is version 0.6.0 (without it: "dev")
+scripts/make-release-files.py --version 0.6.0 --dir firmware/build   # sha256sums.txt and manifest.json, as the release does
 ```
 
 It prints the two images and their SHA-256:
@@ -190,31 +277,10 @@ It prints the two images and their SHA-256:
 - `firmware/build/logos-voice-pe.factory.bin`: the whole flash, for the USB web installer
 - `firmware/build/logos-voice-pe.ota.bin`: an over-the-air update
 
-`scripts/build-firmware config` only checks the config and prints it merged with the official one.
-The official config pulls its `voice_kit` component from the Voice PE repo's `dev` branch and its
-sounds from `dev` too, so two builds a month apart may differ there (as the official builds do).
-
-## Flashing (the owner approves first; nothing here does it)
-
-Before: Logos deployed with the wake words on and Home Assistant's pipeline set to them (Logos
-`docs/voice.md`), or the speaker will only blink its error light once a minute.
-
-**Over USB (recommended):** a USB-C data cable from a computer with Chrome or Edge to the Voice
-PE, then https://web.esphome.io › Connect › choose the port › Install ›
-`logos-voice-pe.factory.bin`. Do not tick "erase": the device keeps its Wi-Fi and the API key
-Home Assistant gave it, so Home Assistant carries on with the same device and entities.
-
-**Over Wi-Fi:** from the build machine, with the device's address and Home Assistant's API key for
-it (the OTA upload is encrypted with that key; the CLI asks for it without echo):
-
-```
-docker run --rm -it --network host -v "$PWD/firmware:/config" -w /config \
-  ghcr.io/esphome/esphome@sha256:6351ae811202064bb3eb49dde982609b47acd523103a66d7b9c5c1431beea055 \
-  upload --file /config/build/logos-voice-pe.ota.bin --device <speaker address> --prompt-ota-key
-```
-
-After either: in Home Assistant the device shows the same entities; the "Wake word" select of the
-device no longer matters (the pipeline's streaming wake word engine does).
+A build without `LOGOS_VERSION` reports version `dev`, which differs from every release, so a speaker running it is
+offered the latest release. `scripts/build-firmware config` only checks the config and prints it merged with the official
+one. The official config pulls its `voice_kit` component from the Voice PE repo's `dev` branch and its sounds from `dev`
+too, so two builds a month apart may differ there (as the official builds do).
 
 ## Going back to the official firmware
 
@@ -251,16 +317,39 @@ newer (`assist_satellite.start_conversation`).
 Since 0.3.0: the service `logos.speaker_timers` and the sync when a speaker comes back (see "Timers" above). The
 Logos user's Home Assistant token (Logos's `~/.config/logos/home-assistant`) calls it; nothing to set up.
 
+Since 0.6.0: the service `logos.speaker_versions` (see "Versions" below), and the firmware's own version and update source.
+
 Since 0.5.0: the service `logos.speaker_ring`, the colour at the wake word and the `colour`, `guest` and `ring` fields of
 the converse response (see "The LED ring" above).
 
-Install with [HACS](https://hacs.xyz): HACS › ⋮ › Custom repositories, add
+**Install (Home Assistant 2026.11 or newer).** The Marketplace replaced HACS in 2026.11. Settings › Marketplace ›
+"Add from link" (upper right) › GitHub link: `GregsGreyCode/logos-voice-pe` › Add (choose the type "integration" if it
+asks) › open "Logos" › Install, and confirm the version. Restart Home Assistant. Adding a custom repository asks you to
+connect a GitHub account (a sign-in on a device code); that connection is also what lets Home Assistant check it for
+new versions. The repository keeps its `hacs.json`, which the Marketplace needs.
+
+Step by step:
+
+1. Settings › Marketplace.
+2. Upper right: **Add from link**.
+3. GitHub link: `GregsGreyCode/logos-voice-pe`, then **Add**. If it asks for a type, choose integration and press Add again.
+4. The first time, connect a GitHub account when it asks: Continue, open the link, enter the code, approve. It does
+   not ask for access to private repositories.
+5. Open **Logos** in the list › **Install**. The first install shows a reminder that it is not reviewed by the Home
+   Assistant project; press Install again.
+6. Restart Home Assistant when it says so (Settings › System › Repairs offers the restart).
+
+If the integration was copied into `custom_components/logos` by hand before (tried on Home Assistant 2026.12.2, from
+0.4.1 to 0.5.0): install it the same way. The Marketplace writes over the copied files, and the Logos entry in Devices
+& services keeps its address and token. Remove nothing by hand.
+
+**Home Assistant older than 2026.11.** Install with [HACS](https://hacs.xyz): HACS › ⋮ › Custom repositories, add
 `https://github.com/GregsGreyCode/logos-voice-pe` as an **Integration**, then download "Logos" and restart Home
 Assistant. Or in one step:
 
 [![Add this repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=GregsGreyCode&repository=logos-voice-pe&category=integration)
 
-Without HACS: copy `custom_components/logos` into Home Assistant's `/config/custom_components/` and restart.
+Without either: copy `custom_components/logos` into Home Assistant's `/config/custom_components/` and restart.
 
 Then Settings › Devices & services › Add integration › Logos, with
 Logos's address on your home network (for example `http://192.0.2.20:8091`) and the token from
@@ -268,7 +357,10 @@ Logos's address on your home network (for example `http://192.0.2.20:8091`) and 
 conversation agent of the speaker's assistant. "Prefer handling commands locally": off once Logos's timers are on
 the speakers (3 Dec, see "Timers"); on, Home Assistant's own intents (its timers, its lights) answer first.
 
-To update it: HACS offers the new release; or copy `custom_components/logos` over the old one. Restart Home
+To update it: the Marketplace adds an update entity for it, shown under Settings › Updates; press Update, then restart
+Home Assistant. It checks custom repositories every 48 hours (needs the GitHub connection), so a new release may take up
+to two days to appear. To install another version, use the ⋮ menu on its Marketplace page › Install another version. With
+HACS (older Home Assistant), HACS offers the new release. Or copy `custom_components/logos` over the old one. Restart Home
 Assistant either way (no need to add the integration again).
 
 ## Logos ends the listening itself (0.5.0, 7 Dec; off by default, not yet tried on the speaker)
@@ -366,6 +458,20 @@ Any one of these is enough, quickest first:
 To remove the entity as well: Configure › "Add the entity": off (after step 2, or the assistant has no speech to
 text). Going back to 0.4.1 of the integration is also fine: put the old folder back and restart, after step 2.
 
+Keep the integration and the firmware on the same release number: update the integration first, then the speaker's
+"Logos firmware" entity.
+
+## Versions (0.6.0)
+
+Logos calls `logos.speaker_versions` with `entity_id: [assist_satellite.x, ...]`, asking for a response. It answers
+`{"integration": "0.6.0", "speakers": {entity_id: {...}}}`. Per speaker: `status` (`ok`, `unavailable` when not connected,
+`not_a_speaker`), `logos_firmware` (true for any Logos firmware, false for the official one), `project`
+(`Logos.Voice PE`), `version`, `esphome`, and `update`: the speaker's own update entity (`entity_id`, `state`, `available`,
+`installing`, `installed`, `latest`, `release_url`) or null. A Logos firmware of 0.5.0 or older reports no project: it is
+recognised by its `logos_timers` action, so `logos_firmware` is true, `version` is null and `update` is null. A
+non-Logos speaker has `logos_firmware` false. An integration older than 0.6.0 has no such service: Home Assistant answers
+that the service is not found, and Logos then knows neither version. Asking never calls the firmware.
+
 ## Testing the integration
 
 In a real Home Assistant, with the speakers' firmware actions and Logos stubbed (Python 3.13 or newer). The speech
@@ -375,6 +481,8 @@ for the stand-in server:
 ```
 uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component wyoming numpy \
     hassil==3.5.0 home-assistant-intents==2026.1.28 pymicro-vad==1.0.1 pyspeex-noise==1.0.2 mutagen==1.47.0 ha-ffmpeg==3.2.2
+
+uv venv -p 3.13 .venv && VIRTUAL_ENV=.venv uv pip install pytest-homeassistant-custom-component hassil home-assistant-intents
 .venv/bin/python -m pytest -q
 ```
 

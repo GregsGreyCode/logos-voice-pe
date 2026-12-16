@@ -35,6 +35,12 @@
 # Build: scripts/build-firmware (the official ESPHome image, pinned). It needs no secrets.
 
 substitutions:
+  # The firmware's version: one number for the firmware and the integration (custom_components/logos/manifest.json).
+  # The release workflow (and scripts/build-firmware, with LOGOS_VERSION) overrides it from the release tag; a local build
+  # without it says "dev".
+  logos_version: dev
+  # Where the speaker looks for a newer Logos firmware (a GitHub Pages site the release workflow publishes; see README).
+  logos_update_source: https://gregsgreycode.github.io/logos-voice-pe/firmware/manifest.json
   # ── LED ring: periods (ms) and levels. A level is how bright the light looks (0 to 1), not the raw number written to
   # the LEDs: the LEDs are gamma corrected (ESPHome's 2.8), and logos_gamma_inverse (1 / 2.8) undoes it. ──────────────
   logos_gamma_inverse: '0.357'
@@ -96,7 +102,31 @@ packages:
 # No Wi-Fi name or password and no update password in the build (11 Dec), as in the official firmware: the speaker is
 # given its Wi-Fi over Bluetooth (Home Assistant's app offers it, or https://web.esphome.io), so one built file serves
 # every household and can be published. These are the official factory build's parts for that, without its own update
-# source (which would put the official firmware back).
+# source (which would put the official firmware back: the factory file's `update` reads the official manifest, so it is
+# not taken; Logos's own source is set just below).
+
+# Version and updates (16 Dec). The official base file (home-assistant-voice.yaml, the one packaged above) defines no
+# `http_request`, no `ota: http_request`, no `update` and no `esphome.project`: those are all in its separate
+# home-assistant-voice.factory.yaml, which this config does not use. So the speaker reports itself as the Logos project
+# (Home Assistant shows manufacturer "Logos", model "Voice PE" and the version) and its `update` entity reads Logos's
+# manifest only. The official firmware is never offered. The manifest (made by scripts/make-release-files.py) carries
+# the version, the over-the-air file's path and its md5; its version must equal the project version below.
+esphome:
+  project:
+    name: Logos.Voice PE
+    version: ${logos_version}
+
+http_request:
+
+ota:
+  - platform: http_request
+    id: ota_http_request
+
+update:
+  - platform: http_request
+    name: Logos firmware
+    id: update_http_request
+    source: ${logos_update_source}
 
 wifi:
   on_connect:
