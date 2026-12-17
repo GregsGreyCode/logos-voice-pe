@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="Logos" width="140">
+</p>
+
 # logos-voice-pe
 
 Firmware and wake words for the Home Assistant Voice Preview Edition in the Logos household.
